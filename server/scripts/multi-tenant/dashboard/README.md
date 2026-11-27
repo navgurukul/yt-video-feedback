@@ -57,6 +57,24 @@ Two behaviours are kept from production on purpose, so the numbers match. Each q
 - YT project videos saved under an **old phase name** are not counted, as in production. Using the phase link instead would count them.
 - Component 07 shows only the **first 1000 rows**, ordered by email, phase and video. Students later in the alphabet don't appear, as in production.
 
+## School of Business queries
+
+The separate `school-of-business-queries/` folder contains the same nine dashboard components scoped to Navgurukul's **School of Business** program and campus school. Phase labels and order come from active `phases` for the selected program, ordered by `sort_order` and then `name`—matching the database configuration that populates VideoAnalyzer's **Select Phase** dropdown. Queries display the exact configured names (for example, `CRM-1` or `GS-Data Automation`) and do not parse or invent `Phase 1`, `Phase 2` labels. They use YT Tool **project explanation** submissions only: Project Analyzer data is excluded, and components 06–07 return empty results because this branch has no concept explanation submissions.
+
+Run these queries individually in SQL Lab on TEST, using the same build-a-chart steps above. They are intentionally separate from `superset-queries/`, so the existing School of Programming `run.js`/`apply-dash-views.js` workflow is unchanged. Components 01 and 05 return phase-based rows rather than fixed Phase 1–7 columns, so their saved datasets/charts should be built from their current query output. Component 05 leaves `expected_phase` NULL until a School of Business progression schedule is defined; it does not apply Programming's day-based schedule.
+
+| File | Component |
+|---|---|
+| `school-of-business-queries/01_campus_phase_progress.sql` | Campus Phase Progress |
+| `school-of-business-queries/02_campus_phase_timeline_score.sql` | Campus Phase Timeline & Score |
+| `school-of-business-queries/03_student_phase_submission_details.sql` | Student Phase Submission Details |
+| `school-of-business-queries/04_student_missing_phase_submission_details.sql` | Student Missing Phase Submission Details |
+| `school-of-business-queries/05_student_current_phase_and_phase_scores.sql` | Student Current Phase and Phase Scores |
+| `school-of-business-queries/06_concept_explanation_summary_view.sql` | Concept Explanation Summary View (empty by design) |
+| `school-of-business-queries/07_students_concept_explanation_analysis.sql` | Students Concept Explanation Analysis (empty by design) |
+| `school-of-business-queries/08_phasewise_student_project_explanation_analysis.sql` | Phasewise Student Project Explanation Analysis |
+| `school-of-business-queries/09_weekly_campus_learning.sql` | Weekly Campus Learning |
+
 **To build a chart from a query by hand:**
 
 1. Open **SQL Lab** on the TEST connection, paste the file and click **Run**.

@@ -62,7 +62,7 @@ node scripts/multi-tenant/cutover/sync-from-main.js
 
 Both scripts end with `RESULT: ALL CHECKS PASSED` (maybe with warnings to read). Then test both tools on TEST as before (`DB_TARGET=test`).
 
-**Code drift check.** Every run warns when the production branch has commits that `feat/multi-tenant` lacks. That's `origin/master` for YT and `origin/rt_dev_v2` for PA; change it with `--main-ref`. It also warns when a file the DB config was seeded from changed:
+**Code drift check.** Every run warns when the production branch has commits that `feat/multi-tenant` lacks. That's `origin/master` for YT and `origin/dev_v2` for PA; change it with `--main-ref`. It also warns when a file the DB config was seeded from changed:
 
 - YT: `src/data/*.ts`
 - PA: `evaluationFramework.js`, `phaseConfig.js`
@@ -109,7 +109,7 @@ Pick a quiet hour. Times below are an example.
    - YT writes `cutover/rollback/yt-rollback-<time>.sql`: upserts into MAIN's own columns. YT ids from TEST are above 1,000,000, so they cannot collide with MAIN.
    - PA writes `cutover/rollback/pa-<time>/*.json` plus `import.sh`, for `mongoimport --mode upsert` into production MongoDB.
    - Only Navgurukul rows are exported by default (`--all-institutions` exports everything). Other institutions did not exist in the old app.
-2. **Stop the new servers.** Deploy the previous commit (YT `master`, PA `rt_dev_v2`). Remove `DB_TARGET` / `TEST_PG_*` / `DATA_STORE` from the env, or comment them out.
+2. **Stop the new servers.** Deploy the previous commit (YT `master`, PA `dev_v2`). Remove `DB_TARGET` / `TEST_PG_*` / `DATA_STORE` from the env, or comment them out.
 3. **If you want the data written during the live period**, take a backup of MAIN / MongoDB first, then:
    ```bash
    psql "<MAIN>" -v ON_ERROR_STOP=1 -1 -f yt-rollback-<time>.sql
