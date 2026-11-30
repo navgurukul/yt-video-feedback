@@ -11,7 +11,13 @@ scope AS (
 ),
 business_phases AS (
   SELECT ph.id AS phase_uuid,
-         ROW_NUMBER() OVER (ORDER BY ph.sort_order, ph.name) AS phase_order,
+         ROW_NUMBER() OVER (ORDER BY
+           CASE ph.name
+             WHEN 'GS-Project Bollywood' THEN 1
+             WHEN 'GS-Data Automation' THEN 2
+             ELSE ph.sort_order + 2
+           END,
+           ph.sort_order, ph.name) AS phase_order,
          ph.name AS phase_name
     FROM public.phases ph JOIN scope s ON s.program_id = ph.program_id
    WHERE ph.is_active
@@ -100,8 +106,8 @@ SELECT t.campus_name,
        t.total_students,
        MAX(gw.grade) AS avg_write_grade,
        MAX(gs.grade) AS avg_speak_grade,
-       COALESCE(MAX(pc.student_count) FILTER (WHERE bp.phase_name = 'GS-Data Automation'), 0) AS "GS-Data Automation",
        COALESCE(MAX(pc.student_count) FILTER (WHERE bp.phase_name = 'GS-Project Bollywood'), 0) AS "GS-Project Bollywood",
+        COALESCE(MAX(pc.student_count) FILTER (WHERE bp.phase_name = 'GS-Data Automation'), 0) AS "GS-Data Automation",
        COALESCE(MAX(pc.student_count) FILTER (WHERE bp.phase_name = 'CRM-1'), 0) AS "CRM-1",
        COALESCE(MAX(pc.student_count) FILTER (WHERE bp.phase_name = 'CRM-2'), 0) AS "CRM-2",
        COALESCE(MAX(pc.student_count) FILTER (WHERE bp.phase_name = 'CRM-3'), 0) AS "CRM-3",

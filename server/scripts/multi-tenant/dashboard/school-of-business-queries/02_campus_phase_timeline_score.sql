@@ -9,7 +9,13 @@ scope AS (
 ),
 business_phases AS (
   SELECT ph.id AS phase_uuid,
-         ROW_NUMBER() OVER (ORDER BY ph.sort_order, ph.name) AS phase_order,
+         ROW_NUMBER() OVER (ORDER BY
+           CASE ph.name
+             WHEN 'GS-Project Bollywood' THEN 1
+             WHEN 'GS-Data Automation' THEN 2
+             ELSE ph.sort_order + 2
+           END,
+           ph.sort_order, ph.name) AS phase_order,
          ph.name AS phase_name
     FROM public.phases ph JOIN scope s ON s.program_id = ph.program_id
    WHERE ph.is_active
@@ -46,12 +52,20 @@ student_phase_first AS (
 ),
 student_phase_gaps AS (
   SELECT f.*,
-         CASE WHEN f.phase_order = 1 THEN 1
-              WHEN prev.first_submission IS NULL THEN NULL
+         CASE WHEN prev.first_submission IS NULL THEN 1
               ELSE GREATEST(1, CEIL(EXTRACT(EPOCH FROM f.first_submission - prev.first_submission)::numeric / 86400))
           END AS days_taken
     FROM student_phase_first f
-    LEFT JOIN student_phase_first prev ON prev.email = f.email AND prev.phase_order = f.phase_order - 1
+    LEFT JOIN LATERAL (
+      SELECT p.first_submission
+        FROM student_phase_first p
+       WHERE p.campus_id = f.campus_id
+         AND p.student_school IS NOT DISTINCT FROM f.student_school
+         AND p.email = f.email
+         AND p.phase_order < f.phase_order
+       ORDER BY p.phase_order DESC
+       LIMIT 1
+    ) prev ON TRUE
 ),
 latest_eval AS (
   SELECT DISTINCT ON (email, phase_uuid) email, phase_uuid, phase_order, rubric_id, evaluation_json
