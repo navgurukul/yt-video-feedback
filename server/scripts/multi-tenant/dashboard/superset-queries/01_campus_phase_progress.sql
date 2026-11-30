@@ -2,7 +2,7 @@
 -- Dashboard component: Campus Phase Progress
 -- Database: TEST (test_ghar_central_db). Columns: campus_name, school_name, total_students, avg_write_grade, avg_speak_grade, phase1 .. phase7
 -- Students per CURRENT phase per campus + school (current = highest phase with a YT project
--- video or any Project Analyzer project, + 1, max 7) and the average English grades.
+-- video or a completed Project Analyzer project, + 1, max 7) and the average English grades.
 -- ==================================================================================
 WITH
 scope AS (                -- Navgurukul / School of Programming in the multi-tenant tools
@@ -81,7 +81,7 @@ student_current_phase AS (
     LEFT JOIN (SELECT email, MAX(phase_no) AS max_phase
                  FROM (SELECT email, phase_no FROM yt_project
                        UNION ALL
-                       SELECT email, phase_no FROM pa_project) x     -- any PA project, as production
+                       SELECT email, phase_no FROM pa_project WHERE status = 'completed') x
                 GROUP BY email) mp ON mp.email = es.email
 ),
 campus_school_totals AS (
