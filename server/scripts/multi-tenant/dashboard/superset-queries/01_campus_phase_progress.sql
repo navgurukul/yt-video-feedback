@@ -1,8 +1,7 @@
 -- ==================================================================================
 -- Dashboard component: Campus Phase Progress
--- Database: TEST (test_ghar_central_db). Columns: campus_name, school_name, total_students, avg_write_grade, avg_speak_grade, phase1 .. phase7
--- Students per CURRENT phase per campus + school (current = highest phase with a YT project
--- video or a completed Project Analyzer project, + 1, max 7) and the average English grades.
+-- Database: TEST (test_ghar_central_db). One row per campus and school, with a student-count column per active phase.
+-- Update the pivot columns below when the active phase configuration changes.
 -- ==================================================================================
 WITH
 scope AS (                -- Navgurukul / School of Programming in the multi-tenant tools
@@ -11,13 +10,16 @@ scope AS (                -- Navgurukul / School of Programming in the multi-ten
     JOIN public.programs p ON p.institution_id = i.id
    WHERE i.slug = 'navgurukul' AND p.name = 'School of Programming'
 ),
-nav_phases AS (           -- phase number = the "Phase N" in the phase name (sort order otherwise)
+nav_phases AS (
   SELECT ph.id AS phase_uuid,
-         COALESCE((regexp_match(ph.name, '^\s*Phase\s+(\d+)', 'i'))[1]::int, ph.sort_order) AS phase_no,
+         ROW_NUMBER() OVER (ORDER BY ph.sort_order, ph.name) AS phase_no,
          ph.name AS phase_name
     FROM public.phases ph
     JOIN scope s ON s.program_id = ph.program_id
-   WHERE ph.is_active
+  WHERE ph.is_active
+),
+phase_limits AS (
+  SELECT MAX(phase_no) AS max_phase_no FROM nav_phases
 ),
 eligible_students AS (        -- students (copied from production: tbl_ghar_*)
   SELECT c."ID"::text                                                   AS campus_id,
@@ -38,17 +40,16 @@ eligible_students AS (        -- students (copied from production: tbl_ghar_*)
      AND s."Navgurukul_Email" IS NOT NULL
      AND TRIM(s."Navgurukul_Email") <> ''
 ),
-yt_project AS (           -- YT project-explanation evaluations; phase = the phase whose name the
-                          -- video was saved under (same rule as production)
+yt_project AS (           -- Prefer the linked configured phase; use exact phase name for legacy rows.
   SELECT e.id, LOWER(TRIM(e.email)) AS email, np.phase_no, np.phase_name, e.created_at,
          e.project_explanation_evaluationjson AS evaluation_json,
          (e.project_explanation_evaluationjson IS NOT NULL
           AND TRIM(e.project_explanation_evaluationjson) <> '') AS has_evaluation
     FROM public.tbl_ailabs_ytfeedback_project_evaluation e
     JOIN scope s ON s.institution_id = e.institution_id
-    JOIN nav_phases np ON LOWER(TRIM(np.phase_name)) = LOWER(TRIM(e.project_name))
-    -- To also count videos saved under an OLD phase name (production does not), use the
-    -- phase link instead:   JOIN nav_phases np ON np.phase_uuid = e.phase_id
+    JOIN nav_phases np
+      ON np.phase_uuid = e.phase_id
+      OR (e.phase_id IS NULL AND LOWER(TRIM(np.phase_name)) = LOWER(TRIM(e.project_name)))
 ),
 pa_project AS (           -- Project Analyzer projects, matched to a phase through their phase spec
   SELECT pp."_id" AS project_id, LOWER(TRIM(pu.email)) AS email, np.phase_no, np.phase_name,
@@ -75,9 +76,10 @@ campus_schools AS (       -- schools taught at each campus (copied from producti
 student_current_phase AS (
   SELECT es.campus_id, es.email, es.student_school,
          CASE WHEN mp.max_phase IS NULL THEN 1
-              WHEN mp.max_phase >= 7    THEN 7
+              WHEN mp.max_phase >= pl.max_phase_no THEN pl.max_phase_no
               ELSE mp.max_phase + 1 END AS phase_no
     FROM eligible_students es
+    CROSS JOIN phase_limits pl
     LEFT JOIN (SELECT email, MAX(phase_no) AS max_phase
                  FROM (SELECT email, phase_no FROM yt_project
                        UNION ALL
@@ -122,20 +124,24 @@ campus_grades AS (        -- average grade, as a grade label
    GROUP BY campus_id, school_name, kind
 )
 SELECT t.campus_name,
-       t.school_name,
+  t.school_name AS school_name,
        t.total_students,
        MAX(gw.grade) AS avg_write_grade,
        MAX(gs.grade) AS avg_speak_grade,
-       COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 1), 0) AS phase1,
-       COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 2), 0) AS phase2,
-       COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 3), 0) AS phase3,
-       COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 4), 0) AS phase4,
-       COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 5), 0) AS phase5,
-       COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 6), 0) AS phase6,
-       COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 7), 0) AS phase7
+      COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 1), 0) AS "Phase 1",
+      COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 2), 0) AS "Phase 2",
+      COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 3), 0) AS "Phase 3",
+      COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 4), 0) AS "Phase 4",
+      COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 5), 0) AS "Phase 5",
+      COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 6), 0) AS "Phase 6",
+      COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 7), 0) AS "Phase 8",
+      COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 8), 0) AS "Phase 9",
+      COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 9), 0) AS "Phase 10",
+      COALESCE(MAX(pc.student_count) FILTER (WHERE pc.phase_no = 10), 0) AS "Phase 11"
   FROM campus_school_totals t
-  LEFT JOIN campus_school_phase_counts pc ON pc.campus_id = t.campus_id AND pc.school_name = t.school_name
+  LEFT JOIN campus_school_phase_counts pc ON pc.campus_id = t.campus_id
+                                           AND pc.school_name = t.school_name
   LEFT JOIN campus_grades gw ON gw.campus_id = t.campus_id AND gw.school_name = t.school_name AND gw.kind = 'write'
   LEFT JOIN campus_grades gs ON gs.campus_id = t.campus_id AND gs.school_name = t.school_name AND gs.kind = 'speak'
- GROUP BY t.campus_id, t.campus_name, t.school_name, t.total_students
- ORDER BY t.campus_name, t.school_name
+   GROUP BY t.campus_id, t.campus_name, t.school_name, t.total_students
+   ORDER BY t.campus_name, t.school_name

@@ -11,9 +11,9 @@ scope AS (                -- Navgurukul / School of Programming in the multi-ten
     JOIN public.programs p ON p.institution_id = i.id
    WHERE i.slug = 'navgurukul' AND p.name = 'School of Programming'
 ),
-nav_phases AS (           -- phase number = the "Phase N" in the phase name (sort order otherwise)
+nav_phases AS (
   SELECT ph.id AS phase_uuid,
-         COALESCE((regexp_match(ph.name, '^\s*Phase\s+(\d+)', 'i'))[1]::int, ph.sort_order) AS phase_no,
+                     ROW_NUMBER() OVER (ORDER BY ph.sort_order, ph.name) AS phase_no,
          ph.name AS phase_name
     FROM public.phases ph
     JOIN scope s ON s.program_id = ph.program_id
@@ -71,7 +71,7 @@ phase_metrics AS (
    GROUP BY s.email, ph.phase_no, ph.phase_name
 )
 SELECT email,
-       phase_name,
+     COALESCE((regexp_match(phase_name, '^(Phase\s+\d+)', 'i'))[1], CONCAT('Phase ', phase_no)) AS phase_name,
        CASE WHEN evaluated_videos = 0 THEN '-'
             WHEN videos_cleared = 0   THEN '0'
             ELSE videos_cleared::text END AS videos_cleared,

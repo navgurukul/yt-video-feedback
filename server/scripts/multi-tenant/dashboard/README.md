@@ -31,22 +31,24 @@ node scripts/multi-tenant/dashboard/run.js
 
 ## SQL query for each dashboard component (`superset-queries/`)
 
-Each file is one complete query for one chart. It runs on its own on the TEST database and returns exactly the production dataset's columns, in the same order. Each query reproduces the production query's rules on the new multi-tenant tables:
+Each file is one complete query for one chart and runs independently on TEST. Components 01–05 now use the active School of Programming phase configuration rather than fixed `phase1`…`phase7` fields or generated full-title phase labels. Their output schemas intentionally differ from the legacy production datasets and the saved Superset datasets/charts must be rebuilt or reconfigured. Components 06–09 retain their row-based grain; components 07 and 08 add roster campus/school filter columns. The queries continue to use the new multi-tenant tables:
 
-- **YT project video:** belongs to the phase it was saved under, by phase name.
+- **YT project video:** uses the configured phase link when available; the timeline (02) preserves its legacy project-name matching rule for counts.
 - **Concept video:** matched by video title, or "title - phase name".
 - **Video numbers:** as in the original syllabus table.
 - **Project Analyzer projects:** matched to a phase through their phase spec.
 - **Scores:** same weighted formula as production.
 - **Component 07:** keeps the production view's `LIMIT 1000`.
 
+For dynamic phase output, component 01 returns one row per campus/school with one student-count column per active phase; its short phase columns retain embedded numbers (Phase 1–6, Phase 8–11) and must be updated when the active phase list changes. Components 02–08 display concise phase labels rather than full syllabus titles; phase sequencing continues to use configured `phase_order` internally, and order is exposed where needed for Superset sorting. Component 02 returns one row per campus/school/phase, component 03 returns configured phase IDs/order for student submissions, component 04 returns configured phase UUID/order for missing submissions, and component 05 returns one row per student/active phase with `phase_id`, `phase_order`, `phase_name`, and nullable `phase_score`. Component 05 repeats student fields and `current_phase`/`expected_phase` across that student's phase rows; its existing day-based `expected_phase` schedule is unchanged. Components 07 and 08 include `campus_name` and `school_name` for Superset filters and include only Active/Intern (In Campus) roster students whose school is exactly School of Programming. The numeric phase order follows active `phases.sort_order` then name, which also preserves the legacy weightage phase-number mapping. Concept-video numbering in 06/07 remains tied to the legacy video catalog.
+
 | File | Chart | Production dataset it replaces |
 |---|---|---|
-| `01_campus_phase_progress.sql` | Campus Phase Progress | Campus Phase Progress |
+| `01_campus_phase_progress.sql` | Campus Phase Progress (phase count columns) | Campus Phase Progress |
 | `02_campus_phase_timeline_score.sql` | Campus Phase Timeline & Score | Campus Phase Timeline & Score |
 | `03_student_phase_submission_details.sql` | Student Phase Submission Details | Phase Submission Student Details |
 | `04_student_missing_phase_submission_details.sql` | Student Missing Phase Submission Details | Student Missing Phase Submission Details |
-| `05_student_current_phase_and_phase_scores.sql` | Student Current Phase and Phase Scores | Student Current Phase and Phase Scores |
+| `05_student_current_phase_and_phase_scores.sql` | Student Current Phase and Phase Scores (one row per student/phase) | Student Current Phase and Phase Scores |
 | `06_concept_explanation_summary_view.sql` | Concept Explanation Summary View | Concept Explanation Summary View |
 | `07_students_concept_explanation_analysis.sql` | Students Concept Explanation Analysis | view `v_ailabs_students_concept_explanationanalysis` |
 | `08_phasewise_student_project_explanation_analysis.sql` | Phasewise Student Project Explanation Analysis | view `v_ailabs_phasewise_student_project_explanation_analysis` |
@@ -59,7 +61,7 @@ Two behaviours are kept from production on purpose, so the numbers match. Each q
 
 ## School of Business queries
 
-The separate `school-of-business-queries/` folder contains the same nine dashboard components scoped to Navgurukul's **School of Business** program and campus school. Phase labels come from active `phases` for the selected program. Components 01, 01_v2, 02 and 05 place `GS-Project Bollywood` first and `GS-Data Automation` second; remaining phases retain their configured `sort_order` and name order. Queries display the exact configured names (for example, `CRM-1`) and do not parse or invent `Phase 1`, `Phase 2` labels. They use YT Tool **project explanation** submissions only: Project Analyzer data is excluded, and components 06–07 return empty results because this branch has no concept explanation submissions.
+The separate `school-of-business-queries/` folder contains the same nine dashboard components scoped to Navgurukul's **School of Business** program and campus school. Phase labels come from active `phases` for the selected program. Components 01, 01_v2, 02 and 05 place `GS-Project Bollywood` first and `GS-Data Automation` second; remaining phases retain their configured `sort_order` and name order. Phasewise analysis query 08 displays concise labels (`Phase 1`, `Phase 2`, etc.) using configured order and includes `campus_name` and `school_name` filters for eligible Active/Intern (In Campus) School of Business students. The dashboard queries use YT Tool **project explanation** submissions only: Project Analyzer data is excluded, and components 06–07 return empty results because this branch has no concept explanation submissions.
 
 Run these queries individually in SQL Lab on TEST, using the same build-a-chart steps below. They are intentionally separate from `superset-queries/`, so the existing School of Programming `run.js`/`apply-dash-views.js` workflow is unchanged.
 
@@ -81,8 +83,8 @@ Component 01 returns one row per campus/school/module; 01_v2 returns one row per
 **To build or refresh a chart from a query by hand:**
 
 1. Open **SQL Lab** on the TEST connection, paste the file and click **Run**.
-2. Click **Save → Save dataset**.
-3. Create a **Table** chart with the columns from the file's header, then **Save → Add to dashboard**.
+2. Click **Save → Save dataset**. If the dataset already exists, create a new dataset or update its SQL and columns; phase column names/types changed for components 01–05.
+3. Rebuild or reconfigure the chart to use `phase_name` plus `phase_order` for sorting in row-based components (and `phase_score` for component 05), then **Save → Add to dashboard**.
 
 ## Comparison: `compare-old-new.js` → `last-compare-report.txt` + `compare-out/*.csv`
 
@@ -101,6 +103,8 @@ For each of the 9 components, the script runs the **old** production query (`pro
 - a reason per row
 
 Every differing cell goes into `compare-out/<component>.csv`.
+
+The legacy production queries still return fixed phase pivots and generated `Phase N` labels, so differences for components 01–05 are expected after the dynamic-schema migration. Do not use the legacy comparison result as a requirement to restore those fixed columns; validate the new phase IDs/names/order and row grain against active configuration instead. The comparison remains useful for components whose output schema and semantics are unchanged.
 
 Known reasons:
 

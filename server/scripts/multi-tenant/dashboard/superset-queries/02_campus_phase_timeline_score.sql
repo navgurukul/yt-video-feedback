@@ -1,6 +1,6 @@
 -- ==================================================================================
 -- Dashboard component: Campus Phase Timeline & Score
--- Database: TEST (test_ghar_central_db). Columns: campus_name, school_name, phase_name, student_count, avg_time_days, avg_score
+-- Database: TEST (test_ghar_central_db). Columns include configured phase_id, phase_order, and phase_name.
 -- Per campus / school / phase: students who submitted it, average days since their previous
 -- phase's first submission, average phase score (YT + Project Analyzer, weighted).
 -- ==================================================================================
@@ -11,9 +11,9 @@ scope AS (                -- Navgurukul / School of Programming in the multi-ten
     JOIN public.programs p ON p.institution_id = i.id
    WHERE i.slug = 'navgurukul' AND p.name = 'School of Programming'
 ),
-nav_phases AS (           -- phase number = the "Phase N" in the phase name (sort order otherwise)
+nav_phases AS (
   SELECT ph.id AS phase_uuid,
-         COALESCE((regexp_match(ph.name, '^\s*Phase\s+(\d+)', 'i'))[1]::int, ph.sort_order) AS phase_no,
+         ROW_NUMBER() OVER (ORDER BY ph.sort_order, ph.name) AS phase_no,
          ph.name AS phase_name
     FROM public.phases ph
     JOIN scope s ON s.program_id = ph.program_id
@@ -38,8 +38,7 @@ eligible_students AS (        -- students (copied from production: tbl_ghar_*)
      AND s."Navgurukul_Email" IS NOT NULL
      AND TRIM(s."Navgurukul_Email") <> ''
 ),
-yt_project AS (           -- YT project-explanation evaluations; phase = the phase whose name the
-                          -- video was saved under (same rule as production)
+yt_project AS (           -- Preserve the prior dashboard rule: match the configured phase by saved project name.
   SELECT e.id, LOWER(TRIM(e.email)) AS email, np.phase_no, np.phase_name, e.created_at,
          e.project_explanation_evaluationjson AS evaluation_json,
          (e.project_explanation_evaluationjson IS NOT NULL
@@ -47,8 +46,6 @@ yt_project AS (           -- YT project-explanation evaluations; phase = the pha
     FROM public.tbl_ailabs_ytfeedback_project_evaluation e
     JOIN scope s ON s.institution_id = e.institution_id
     JOIN nav_phases np ON LOWER(TRIM(np.phase_name)) = LOWER(TRIM(e.project_name))
-    -- To also count videos saved under an OLD phase name (production does not), use the
-    -- phase link instead:   JOIN nav_phases np ON np.phase_uuid = e.phase_id
 ),
 pa_project AS (           -- Project Analyzer projects, matched to a phase through their phase spec
   SELECT pp."_id" AS project_id, LOWER(TRIM(pu.email)) AS email, np.phase_no, np.phase_name,
@@ -151,12 +148,15 @@ campus_phase_scores AS (
 )
 SELECT g.campus_name,
        g.student_school                     AS school_name,
-       CONCAT('Phase ', g.phase_no)         AS phase_name,
+      np.phase_uuid AS phase_id,
+      g.phase_no AS phase_order,
+      COALESCE((regexp_match(np.phase_name, '^(Phase\s+\d+)', 'i'))[1], CONCAT('Phase ', g.phase_no)) AS phase_name,
        COUNT(DISTINCT g.email)              AS student_count,
        ROUND(AVG(g.days_taken)::numeric, 1) AS avg_time_days,
        MAX(cs.avg_score)                    AS avg_score
   FROM student_phase_gaps g
+  JOIN nav_phases np ON np.phase_no = g.phase_no
   LEFT JOIN campus_phase_scores cs
          ON cs.campus_id = g.campus_id AND cs.student_school = g.student_school AND cs.phase_no = g.phase_no
- GROUP BY g.campus_id, g.campus_name, g.student_school, g.phase_no
+ GROUP BY g.campus_id, g.campus_name, g.student_school, g.phase_no, np.phase_uuid, np.phase_name
  ORDER BY g.campus_name, g.student_school, g.phase_no
