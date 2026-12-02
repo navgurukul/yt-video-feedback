@@ -1,7 +1,7 @@
 -- ==================================================================================
 -- Dashboard component: Student Current Phase and Phase Scores
--- Database: TEST (test_ghar_central_db). One row per student and active configured phase.
--- One row per student (Active, Intern in/out of campus, InActive). current_phase = last phase with a YT
+-- Database: TEST (test_ghar_central_db). One row per student with a score column per active configured phase.
+-- Current student roster (Active, Intern in/out of campus, InActive). current_phase = last phase with a YT
 -- result or a completed PA project + 1; expected_phase from days present (joining date minus leave days).
 -- ==================================================================================
 WITH
@@ -189,18 +189,29 @@ SELECT b.campus_name,
             WHEN b.total_present_days BETWEEN 143 AND 157 THEN 'Phase 5'
             WHEN b.total_present_days BETWEEN 158 AND 167 THEN 'Phase 6'
             WHEN b.total_present_days BETWEEN 168 AND 212 THEN 'React'
-            WHEN b.total_present_days BETWEEN 213 AND 242 THEN 'Phase 7 Final Open-ended Project'
-            WHEN b.total_present_days BETWEEN 243 AND 422 THEN 'Milestone 2'
-            WHEN b.total_present_days BETWEEN 423 AND 512 THEN 'Milestone 3'
-            WHEN b.total_present_days BETWEEN 513 AND 602 THEN 'Milestone 4'
-            ELSE 'Milestone 4++' END AS expected_phase,
-       np.phase_uuid AS phase_id,
-       np.phase_no AS phase_order,
-      COALESCE((regexp_match(np.phase_name, '^(Phase\s+\d+)', 'i'))[1], CONCAT('Phase ', np.phase_no)) AS phase_name,
-       sps.phase_score
+            WHEN b.total_present_days BETWEEN 213 AND 242 THEN 'Phase 8 Final Open-ended Project'
+            WHEN b.total_present_days BETWEEN 243 AND 252 THEN 'Phase 9'
+            WHEN b.total_present_days BETWEEN 253 AND 262 THEN 'Phase 10'
+            WHEN b.total_present_days BETWEEN 263 AND 322 THEN 'Phase 11'
+            WHEN b.total_present_days BETWEEN 323 AND 352 THEN 'Phase 12'
+            WHEN b.total_present_days BETWEEN 353 AND 442 THEN 'Internship/Paid project'
+            WHEN b.total_present_days BETWEEN 443 AND 532 THEN 'Ready to Apply for Job'
+            ELSE 'Ready to Apply for Job(extended)' END AS expected_phase,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 1) AS phase_1_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 2) AS phase_2_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 3) AS phase_3_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 4) AS phase_4_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 5) AS phase_5_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 6) AS phase_6_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 7) AS phase_8_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 8) AS phase_9_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 9) AS phase_10_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 10) AS phase_11_score
   FROM base b
-     CROSS JOIN nav_phases np
   LEFT JOIN latest_grade gw ON gw.student_id = b.student_id AND gw.kind = 'write'
   LEFT JOIN latest_grade gs ON gs.student_id = b.student_id AND gs.kind = 'speak'
-      LEFT JOIN student_phase_scores sps ON sps.email = b.email AND sps.phase_no = np.phase_no
-     ORDER BY b.campus_name, b.student_name, b.email, np.phase_no
+    LEFT JOIN student_phase_scores sps ON sps.email = b.email
+   GROUP BY b.campus_id, b.campus_name, b.student_school, b.student_name, b.email, b.student_status,
+         b.joining_date, b.time_on_campus_days, b.total_present_days, b.last_phase,
+         gw.grade, gs.grade
+   ORDER BY b.campus_name, b.student_name, b.email
