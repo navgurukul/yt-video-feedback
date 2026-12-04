@@ -20,7 +20,10 @@ eligible_students AS (
     FROM public.tbl_ghar_add_student s
     JOIN public.tbl_ghar_create_campus c ON c."ID"::text = s."Select_Campus"::text
    WHERE s."Status" IN ('Active', 'Intern (In Campus)')
-     AND TRIM(s."Select_School1") = 'School of Programming'
+       AND TRIM(s."Select_School1") IN ('School of Programming',
+             'Bachelor of Computer Applications- Eternal 24-27',
+             'Bachelor of Computer Applications- Eternal 25-28',
+             'Bachelor of Computer Applications- Eternal 26-29')
      AND NULLIF(TRIM(s."Navgurukul_Email"), '') IS NOT NULL
    ORDER BY LOWER(TRIM(s."Navgurukul_Email")), c."ID"::text
 ),
