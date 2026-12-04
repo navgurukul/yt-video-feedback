@@ -1,6 +1,6 @@
--- School of Business: Student Current Phase and Phase Scores
--- One row per student. Module order comes from Select Phase, with the two GS modules fixed first.
--- Current phase and weighted scores use YT project results only.
+-- School of Business: Student Current Module and Module Scores
+-- One row per student. Module order comes from the configured module sequence, with the two GS modules fixed first.
+-- Current module and weighted scores use YT project results only.
 WITH
 scope AS (
   SELECT i.id AS institution_id, p.id AS program_id
@@ -115,12 +115,12 @@ SELECT b.campus_name, b.student_school AS school_name, b.student_name, b.email, 
               (SELECT bp2.phase_name FROM business_phases bp2
                 WHERE bp2.phase_order = LEAST(b.last_phase_order + 1,
                   (SELECT MAX(bp3.phase_order) FROM business_phases bp3)))
-        END AS current_phase,
+        END AS current_module,
        CASE WHEN b.total_present_days BETWEEN 0 AND 30 THEN 'Induction'
             WHEN b.total_present_days BETWEEN 31 AND 60 THEN 'Google Sheet'
             WHEN b.total_present_days BETWEEN 61 AND 105 THEN 'CRM'
             WHEN b.total_present_days BETWEEN 106 AND 150 THEN 'Digital Marketing'
-            ELSE 'Human Resource Management' END AS expected_phase,
+            ELSE 'Human Resource Management' END AS expected_module,
        MAX(sps.phase_score) FILTER (WHERE bp.phase_name = 'GS-Project Bollywood') AS gs_project_bollywood_score,
        MAX(sps.phase_score) FILTER (WHERE bp.phase_name = 'GS-Data Automation') AS gs_data_automation_score,
        MAX(sps.phase_score) FILTER (WHERE bp.phase_name = 'CRM-1') AS crm_1_score,

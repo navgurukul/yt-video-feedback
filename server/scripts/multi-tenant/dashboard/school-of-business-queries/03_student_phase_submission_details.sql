@@ -1,5 +1,5 @@
--- School of Business: Student Phase Submission Details
--- First YT project submission per student and phase; no concept or Project Analyzer source.
+-- School of Business: Student Module Submission Details
+-- First YT project submission per student and module; no concept or Project Analyzer source.
 WITH
 scope AS (
   SELECT i.id AS institution_id, p.id AS program_id
@@ -34,7 +34,7 @@ yt_project AS (
   GROUP BY LOWER(TRIM(e.email)), np.phase_uuid
 )
 SELECT es.campus_name, es.student_school AS school_name, es.student_name, es.email,
-       bp.phase_name, yp.first_submission
+      bp.phase_name AS module_name, yp.first_submission
   FROM eligible_students es
   JOIN yt_project yp ON yp.email = es.email
   JOIN business_phases bp ON bp.phase_uuid = yp.phase_uuid

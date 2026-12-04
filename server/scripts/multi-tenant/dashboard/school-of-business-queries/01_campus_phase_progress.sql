@@ -1,6 +1,6 @@
--- School of Business: Campus Phase Progress
--- Uses every active phase name/order from the VideoAnalyzer Select Phase configuration.
--- Progress is based on YT project submissions only; no fixed Phase 1–7 columns.
+-- School of Business: Campus Module Progress
+-- Uses every active module name/order from the VideoAnalyzer module configuration.
+-- Progress is based on YT project submissions only; no fixed module columns.
 WITH
 scope AS (
   SELECT i.id AS institution_id, p.id AS program_id
@@ -102,8 +102,8 @@ campus_grades AS (
 )
 SELECT t.campus_name, t.school_name, t.total_students,
        MAX(gw.grade) AS avg_write_grade, MAX(gs.grade) AS avg_speak_grade,
-       bp.phase_uuid AS phase_id, bp.phase_name,
-       COALESCE(MAX(pc.student_count), 0) AS students_in_current_phase
+      bp.phase_uuid AS module_id, bp.phase_name AS module_name,
+      COALESCE(MAX(pc.student_count), 0) AS students_in_current_module
   FROM campus_school_totals t
  CROSS JOIN business_phases bp
   LEFT JOIN campus_school_phase_counts pc ON pc.campus_id = t.campus_id AND pc.school_name = t.school_name

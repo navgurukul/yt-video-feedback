@@ -1,7 +1,7 @@
--- School of Business: Campus Phase Progress (column-wise version 2)
--- One row per campus/school. Each active Select Phase dropdown value is a column;
--- its value is the number of eligible students currently assigned to that phase.
--- Phase names/order must be refreshed here if the active dropdown configuration changes.
+-- School of Business: Campus Module Progress (column-wise version 2)
+-- One row per campus/school. Each active module value is a column;
+-- its value is the number of eligible students currently assigned to that module.
+-- Module names/order must be refreshed here if the active module configuration changes.
 WITH
 scope AS (
   SELECT i.id AS institution_id, p.id AS program_id

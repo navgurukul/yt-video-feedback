@@ -1,5 +1,5 @@
--- School of Business: Phasewise Student Project Explanation Analysis
--- Latest YT Tool project evaluation per student and phase. There is no Project Analyzer source.
+-- School of Business: Modulewise Student Project Explanation Analysis
+-- Latest YT Tool project evaluation per student and module. There is no Project Analyzer source.
 WITH
 scope AS (
   SELECT i.id AS institution_id, p.id AS program_id
@@ -45,7 +45,7 @@ latest_eval AS (
 ),
 feedback_rows AS (
   SELECT l.email, l.campus_name, l.school_name, l.phase_order,
-         CONCAT('Phase ', l.phase_order) AS phase_name,
+         CONCAT('Module ', l.phase_order) AS module_name,
          'YT Tool'::text AS source, l.created_at AS evaluated_at,
          prm.value ->> 'name' AS criteria, prm.value ->> 'level' AS level,
          (SELECT string_agg(item, chr(10))
@@ -61,7 +61,7 @@ feedback_rows AS (
     CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(l.evaluation_json -> 'parameters') = 'array'
                                                 THEN l.evaluation_json -> 'parameters' ELSE '[]'::jsonb END) prm
 )
-SELECT email, campus_name, school_name, phase_name, source, evaluated_at, criteria, level,
+SELECT email, campus_name, school_name, module_name, source, evaluated_at, criteria, level,
        did_well AS "What you did well?",
        could_be_better AS "What could you do better?",
        suggestions AS "Suggestion for improvement?"

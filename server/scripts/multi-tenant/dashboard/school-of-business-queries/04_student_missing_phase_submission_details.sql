@@ -1,5 +1,5 @@
--- School of Business: Student Missing Phase Submission Details
--- Every eligible student x active business phase with no YT project submission.
+-- School of Business: Student Missing Module Submission Details
+-- Every eligible student x active business module with no YT project submission.
 -- Missing categories retain the Programming dashboard's definitions.
 WITH
 scope AS (
@@ -34,13 +34,13 @@ submitted AS (
       OR (e.phase_id IS NULL AND LOWER(TRIM(bp.phase_name)) = LOWER(TRIM(e.project_name)))
 ),
 last_submitted AS (
-  SELECT DISTINCT ON (email) email, phase_order AS max_submitted_order, phase_name AS last_submitted_phase
+  SELECT DISTINCT ON (email) email, phase_order AS max_submitted_order, phase_name AS last_submitted_module
     FROM submitted
    ORDER BY email, phase_order DESC
 )
 SELECT es.campus_name, es.student_school AS school_name, es.student_name, es.email,
-       bp.phase_uuid AS phase_id, bp.phase_name AS phase_name, bp.phase_name AS full_phase_name,
-       ls.last_submitted_phase,
+      bp.phase_uuid AS module_id, bp.phase_name AS module_name, bp.phase_name AS full_module_name,
+      ls.last_submitted_module,
        CASE WHEN ls.max_submitted_order IS NULL THEN 'Not started'
             WHEN bp.phase_order < ls.max_submitted_order THEN 'Skipped (gap)'
             ELSE 'Pending' END AS missing_type

@@ -1,6 +1,6 @@
--- School of Business: Campus Phase Timeline & Score
--- YT project submissions only. Scores use each phase's assigned rubric weightages;
--- phase names/order come from the VideoAnalyzer Select Phase configuration.
+-- School of Business: Campus Module Timeline & Score
+-- YT project submissions only. Scores use each module's assigned rubric weightages;
+-- module names/order come from the VideoAnalyzer module configuration.
 WITH
 scope AS (
   SELECT i.id AS institution_id, p.id AS program_id
@@ -101,7 +101,7 @@ campus_phase_scores AS (
     FROM eligible_students es JOIN student_phase_scores sps ON sps.email = es.email
   GROUP BY es.campus_id, es.student_school, sps.phase_uuid
 )
-SELECT g.campus_name, g.student_school AS school_name, g.phase_name,
+SELECT g.campus_name, g.student_school AS school_name, g.phase_name AS module_name,
        COUNT(DISTINCT g.email) AS student_count,
        ROUND(AVG(g.days_taken)::numeric, 1) AS avg_time_days,
        MAX(cs.avg_score) AS avg_score

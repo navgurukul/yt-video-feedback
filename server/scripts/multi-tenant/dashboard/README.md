@@ -61,30 +61,30 @@ Two behaviours are kept from production on purpose, so the numbers match. Each q
 
 ## School of Business queries
 
-The separate `school-of-business-queries/` folder contains the same nine dashboard components scoped to Navgurukul's **School of Business** program and campus school. Phase labels come from active `phases` for the selected program. Components 01, 01_v2, 02 and 05 place `GS-Project Bollywood` first and `GS-Data Automation` second; remaining phases retain their configured `sort_order` and name order. Phasewise analysis query 08 displays concise labels (`Phase 1`, `Phase 2`, etc.) using configured order and includes `campus_name` and `school_name` filters for eligible Active/Intern (In Campus) School of Business students. The dashboard queries use YT Tool **project explanation** submissions only: Project Analyzer data is excluded, and components 06–07 return empty results because this branch has no concept explanation submissions.
+The separate `school-of-business-queries/` folder contains the same nine dashboard components scoped to Navgurukul's **School of Business** program and campus school. Display labels use “Module” while the underlying configured records remain in the database's `phases` table. Components 01, 01_v2, 02 and 05 place `GS-Project Bollywood` first and `GS-Data Automation` second; remaining modules retain their configured order. Modulewise analysis query 08 displays each module's configured name and includes `campus_name` and `school_name` filters for eligible Active/Intern (In Campus) School of Business students. The dashboard queries use YT Tool **project explanation** submissions only: Project Analyzer data is excluded, and components 06–07 return empty results because this branch has no concept explanation submissions.
 
 Run these queries individually in SQL Lab on TEST, using the same build-a-chart steps below. They are intentionally separate from `superset-queries/`, so the existing School of Programming `run.js`/`apply-dash-views.js` workflow is unchanged.
 
-Component 01 returns one row per campus/school/module; 01_v2 returns one row per campus/school with a count column per module. Component 02 reports elapsed days between a student's first submission for a module and the first submission for the immediately preceding module; when that preceding submission is absent, `avg_time_days` remains NULL. Component 05 returns one row per student, a `current_phase` of `No Submission` when no YT project evaluation exists, `expected_phase` based on total present days (Induction 0–30, Google Sheet 31–60, CRM 61–105, Digital Marketing 106–150, and Human Resource Management from day 151 onward), and one weighted score column per module. The score columns are named with normalized module slugs (for example, `gs_project_bollywood_score`, `crm_1_score`, and `dm_final_score`). If the configured SOB phase list changes, update the explicit phase columns in components 01_v2 and 05 and rebuild the corresponding Superset dataset/chart.
+Component 01 returns one row per campus/school/module; 01_v2 returns one row per campus/school with a count column per module. Component 02 reports elapsed days between a student's first submission for a module and the first submission for the immediately preceding module; when that preceding submission is absent, `avg_time_days` remains NULL. Component 05 returns one row per student, a `current_module` of `No Submission` when no YT project evaluation exists, `expected_module` based on total present days (Induction 0–30, Google Sheet 31–60, CRM 61–105, Digital Marketing 106–150, and Human Resource Management from day 151 onward), and one weighted score column per module. The score columns are named with normalized module slugs (for example, `gs_project_bollywood_score`, `crm_1_score`, and `dm_final_score`). If the configured School of Business module list changes, update the explicit module columns in components 01_v2 and 05 and rebuild the corresponding Superset dataset/chart.
 
 | File | Component |
 |---|---|
-| `school-of-business-queries/01_campus_phase_progress.sql` | Campus Phase Progress |
-| `school-of-business-queries/01_campus_phase_progress_v2.sql` | Campus Phase Progress (column-wise variant) |
-| `school-of-business-queries/02_campus_phase_timeline_score.sql` | Campus Phase Timeline & Score |
-| `school-of-business-queries/03_student_phase_submission_details.sql` | Student Phase Submission Details |
-| `school-of-business-queries/04_student_missing_phase_submission_details.sql` | Student Missing Phase Submission Details |
-| `school-of-business-queries/05_student_current_phase_and_phase_scores.sql` | Student Current Phase and Phase Scores |
-| `school-of-business-queries/06_concept_explanation_summary_view.sql` | Concept Explanation Summary View (empty by design) |
-| `school-of-business-queries/07_students_concept_explanation_analysis.sql` | Students Concept Explanation Analysis (empty by design) |
-| `school-of-business-queries/08_phasewise_student_project_explanation_analysis.sql` | Phasewise Student Project Explanation Analysis |
+| `school-of-business-queries/01_campus_module_progress.sql` | Campus Module Progress |
+| `school-of-business-queries/01_campus_module_progress_v2.sql` | Campus Module Progress (column-wise variant) |
+| `school-of-business-queries/02_campus_module_timeline_score.sql` | Campus Module Timeline & Score |
+| `school-of-business-queries/03_student_module_submission_details.sql` | Student Module Submission Details |
+| `school-of-business-queries/04_student_missing_module_submission_details.sql` | Student Missing Module Submission Details |
+| `school-of-business-queries/05_student_current_module_and_module_scores.sql` | Student Current Module and Module Scores |
+| `school-of-business-queries/06_concept_explanation_summary_view.sql` | Concept Explanation Summary View (empty by design; `module_name` output label) |
+| `school-of-business-queries/07_students_concept_explanation_analysis.sql` | Students Concept Explanation Analysis (empty by design; `module_name` output label) |
+| `school-of-business-queries/08_modulewise_student_project_explanation_analysis.sql` | Modulewise Student Project Explanation Analysis |
 | `school-of-business-queries/09_weekly_campus_learning.sql` | Weekly Campus Learning |
 
 **To build or refresh a chart from a query by hand:**
 
 1. Open **SQL Lab** on the TEST connection, paste the file and click **Run**.
-2. Click **Save → Save dataset**. If the dataset already exists, create a new dataset or update its SQL and columns; phase column names/types changed for components 01–05.
-3. Rebuild or reconfigure the chart to use `phase_name` plus `phase_order` for sorting in row-based components (and `phase_score` for component 05), then **Save → Add to dashboard**.
+2. Click **Save → Save dataset**. If the dataset already exists, create a new dataset or update its SQL and columns; component output labels and columns were changed to “Module” for the applicable queries.
+3. Rebuild or reconfigure the chart to use the `module_name` output column for row-based components 01, 02, 03, 04, 06, 07, and 08; use the module score columns for component 05. Then **Save → Add to dashboard**.
 
 ## Comparison: `compare-old-new.js` → `last-compare-report.txt` + `compare-out/*.csv`
 
