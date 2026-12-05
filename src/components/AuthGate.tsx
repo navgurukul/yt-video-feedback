@@ -152,7 +152,7 @@ const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
   return (
     <TenantContext.Provider value={{ me, switchInstitution }}>
-      <ApiKeyModal isOpen={showApiKeyModal} onSubmit={handleApiKeySubmit} onClose={() => setShowApiKeyModal(false)} />
+      <ApiKeyModal isOpen={showApiKeyModal} onSubmit={handleApiKeySubmit} />
       {children}
     </TenantContext.Provider>
   );
