@@ -17,7 +17,7 @@ import { ErrorPanel } from "@/components/ErrorPanel";
 import { RubricGuidanceButton, RubricGuidanceModal } from "@/components/rubric-guidance";
 import { motion } from "framer-motion";
 import { useInstitutionConfig, useRubric } from "@/hooks/useInstitutionConfig";
-import { abilityToExplainRubric, Phase1Rubric, Phase2Rubric, Phase3Rubric, Phase4Rubric,Phase5Rubric, Phase6Rubric, Phase7Rubric, Phase8Rubric, Phase9Rubric, Phase10Rubric } from "@/data/RubricData";
+import { abilityToExplainRubric, Phase1Rubric, Phase2Rubric, Phase3Rubric, Phase4Rubric,Phase5Rubric, Phase6Rubric, Phase7Rubric } from "@/data/RubricData";
 import {AccuracyPrompt,AccuracyConfig, AbilityToExplainPrompt,AbilityToExplainConfig, ProjectPrompt, projectconfig, CustomPrompt, CustomConfig} from '@/data/prompt'
 import { projectOnlyPhaseNames } from "@/data/phasevideodata";
 import { ApiKeyContext } from "@/App";
@@ -354,7 +354,7 @@ const VideoAnalyzer = () => {
     }
   };
 
-  const handleAnalyze = async () => {
+  const handleAnalyze = () => {
     setError("");
     setErrorInfo(null);
     setAnalysisStatus("Preparing Gemini evaluation...");
@@ -447,58 +447,6 @@ const VideoAnalyzer = () => {
       );
       setErrorInfo(validationError);
       setError(validationError.message);
-      setIsAnalyzing(false);
-      return;
-    }
-
-    setAnalysisStatus("Verifying YouTube video...");
-    try {
-      const validationResponse = await apiFetch(`${API_BASE_URL}/validate-youtube-video`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ videoUrl }),
-      });
-      const validationData = await validationResponse.json().catch(() => ({}));
-
-      if (!validationResponse.ok || !validationData?.validation?.canEvaluate) {
-        const validation = validationData?.validation;
-        const isRetryable = validationResponse.status === 429 || validationResponse.status === 503;
-        const validationError: ErrorInfo = {
-          code: validation?.reason || `YOUTUBE_VALIDATION_${validationResponse.status}`,
-          title: validation?.reason === "UNLISTED_VIDEO"
-            ? "Unlisted Video"
-            : isRetryable
-              ? "YouTube Verification Unavailable"
-              : "Video Not Available",
-          message: validation?.message || "We couldn't verify your YouTube video right now. Please try again.",
-          severity: isRetryable ? "warning" : "error",
-          suggestions: isRetryable
-            ? ["Wait a moment and try again", "Check that the video remains publicly accessible"]
-            : ["Make sure the video is publicly accessible", "Change an Unlisted or Private video to Public", "Copy the full YouTube video URL and try again"],
-          retryable: isRetryable,
-          nextSteps: isRetryable ? "Try again shortly" : "Update the video visibility or URL, then try again",
-        };
-        setErrorInfo(validationError);
-        setError(validationError.message);
-        setAnalysisStatus("");
-        setIsAnalyzing(false);
-        return;
-      }
-
-      setAnalysisStatus("Your video is accessible. Starting evaluation...");
-    } catch {
-      const validationError: ErrorInfo = {
-        code: "YOUTUBE_VALIDATION_NETWORK_ERROR",
-        title: "YouTube Verification Unavailable",
-        message: "We couldn't verify your YouTube video right now. Please try again.",
-        severity: "warning",
-        suggestions: ["Check your internet connection", "Wait a moment and try again"],
-        retryable: true,
-        nextSteps: "Try again shortly",
-      };
-      setErrorInfo(validationError);
-      setError(validationError.message);
-      setAnalysisStatus("");
       setIsAnalyzing(false);
       return;
     }
@@ -936,15 +884,16 @@ const VideoAnalyzer = () => {
           if (projectError || !resp?.ok) {
             console.error('Evaluation API error', data);
             setShowCelebration(false);
-            dismiss();
-
+            dismiss(); // Dismiss the processing toast
+            
+            // Extract and format error info - prioritize HTTP status
             const httpStatus = resp?.status || 500;
             const formattedError = formatErrorInfo(
               data?.error || {},
               !resp?.ok ? httpStatus : undefined,
               "project"
             );
-
+            
             await saveFailedRequest({
               videoUrl,
               videoType,
@@ -973,11 +922,16 @@ const VideoAnalyzer = () => {
           };
         }
 
+        // Save evaluation to PostgreSQL database
         try {
+          // Get current user from Supabase (for user ID only)
           const { supabase } = await import('@/integrations/supabase/client');
           const { data: { user } } = await supabase.auth.getUser();
-
+          
           if (user) {
+            // Ensure evaluationPayload is properly structured
+            
+            // Send data to PostgreSQL via our backend API
             const requestData = {
               userId: user.id,
               userEmail: user.email,
@@ -992,9 +946,9 @@ const VideoAnalyzer = () => {
                 ? (videoType === "concept" ? selectedConceptVideo?.id : videoType === "project" ? selectedProjectVideo?.id : null) ?? null
                 : null
             };
-
+            
             const apiUrl = (import.meta.env.VITE_API_URL || 'http://localhost:3001') + '/store-evaluation';
-
+            
             const response = await apiFetch(apiUrl, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -1006,21 +960,22 @@ const VideoAnalyzer = () => {
               throw new Error(errorData.error || 'Failed to store evaluation');
             }
 
-            await response.json();
+            const result = await response.json();
           }
         } catch (dbErr) {
           console.warn('Failed to save evaluation to PostgreSQL:', dbErr);
+          // Don't return here - still navigate to results page even if DB save fails
         }
 
         setTimeout(() => {
           setCelebrationMessage("Mission Completed 🚀");
           setShowCelebration(false);
           setIsAnalyzing(false);
-          dismiss();
-          navigate('/analysis-results', {
-            state: {
-              videoUrl,
-              evaluation: evaluationPayload,
+          dismiss(); // Dismiss the processing toast before navigation
+          navigate('/analysis-results', { 
+            state: { 
+              videoUrl, 
+              evaluation: evaluationPayload, 
               videoDetails: payload?.videoDetails,
               videoType,
               projectRubric,
@@ -1028,7 +983,7 @@ const VideoAnalyzer = () => {
               selectedVideoTitle,
               customPrompt,
               customContext
-            }
+            } 
           });
         }, 800);
       } catch (err: any) {
@@ -1047,7 +1002,7 @@ const VideoAnalyzer = () => {
         }, 'GENERIC_EVALUATION_ERROR', err?.message || 'Evaluation failed unexpectedly');
 
         setShowCelebration(false);
-        dismiss();
+        dismiss(); // Dismiss the processing toast on error
         setError('Evaluation failed. See console for details.');
         setIsAnalyzing(false);
       }
@@ -1056,21 +1011,26 @@ const VideoAnalyzer = () => {
 
   return (
     <div className="min-h-screen flex flex-col bg-background">
-      <CelebrationEffect
-        show={showCelebration}
+      {/* Celebration Effect */}
+      <CelebrationEffect 
+        show={showCelebration} 
         onComplete={() => setShowCelebration(false)}
         message={celebrationMessage}
       />
-
+      
       <Header />
-
+      
       <main className="container mx-auto px-4 py-12 flex-1">
+        {/* Hero Section */}
         <div className="text-center mb-12">
-          <AnimatedIntroText text="Analyzing brilliance in progress… ⚡" direction="up" />
+          <AnimatedIntroText 
+            text="Analyzing brilliance in progress… ⚡" 
+            direction="up" 
+          />
           <AnimatedHeading className="text-5xl md:text-7xl font-black uppercase mb-4">
             <span className="text-primary">YouTube</span> Video
             <br />
-            Feedback
+            Feedback 
           </AnimatedHeading>
           <MotionWrapper delay={0.3} direction="zoom">
             <p className="text-xl font-bold max-w-2xl mx-auto">
@@ -1079,99 +1039,253 @@ const VideoAnalyzer = () => {
           </MotionWrapper>
         </div>
 
+        {/* Main Form Card */}
         <MotionWrapper delay={0.4} direction="up">
           <Card className="max-w-4xl mx-auto p-8 md:p-12">
-            <div className="space-y-8">
+          <div className="space-y-8">
+            {/* Video Type Selection */}
+            <div className="space-y-3">
+              <Label className="text-xl font-black uppercase flex items-center gap-2">
+                <Film className="w-6 h-6" />
+                Video Type
+              </Label>
+              <div className="flex flex-col sm:flex-row gap-3 sm:gap-4">
+                <Button
+                  variant={videoType === "concept" ? "default" : "outline"}
+                  size="lg"
+                  onClick={() => {
+                    setVideoType("concept");
+                    setError("");
+                    setErrorInfo(null);
+                  }}
+                  disabled={selectedPhaseIsProjectOnly}
+                  className="flex-1 w-full sm:w-auto"
+                >
+                  Concept Explanation
+                </Button>
+                <Button
+                  variant={videoType === "project" ? "default" : "outline"}
+                  size="lg"
+                  onClick={() => {
+                    setVideoType("project");
+                    setError("");
+                    setErrorInfo(null);
+                  }}
+                  className="flex-1 w-full sm:w-auto"
+                >
+                  Project Explanation
+                </Button>
+                <Button
+                  variant={videoType === "other" ? "default" : "outline"}
+                  size="lg"
+                  onClick={() => {
+                    setVideoType("other");
+                    setError("");
+                    setErrorInfo(null);
+                  }}
+                  className="flex-1 w-full sm:w-auto"
+                >
+                  Other
+                </Button>
+              </div>
+            </div>
+
+            {/* Program Selection (only when the institution has more than one) */}
+            {videoType !== "other" && programs.length > 1 && (
               <div className="space-y-3">
                 <Label className="text-xl font-black uppercase flex items-center gap-2">
-                  <Film className="w-6 h-6" />
-                  Video Type
+                  <Layout className="w-6 h-6" />
+                  Select Program
                 </Label>
-                <div className="flex flex-col sm:flex-row gap-3 sm:gap-4">
-                  <Button variant={videoType === "concept" ? "default" : "outline"} size="lg" onClick={() => { setVideoType("concept"); setError(""); setErrorInfo(null); }} disabled={selectedPhaseIsProjectOnly} className="flex-1 w-full sm:w-auto">
-                    Concept Explanation
-                  </Button>
-                  <Button variant={videoType === "project" ? "default" : "outline"} size="lg" onClick={() => { setVideoType("project"); setError(""); setErrorInfo(null); }} className="flex-1 w-full sm:w-auto">
-                    Project Explanation
-                  </Button>
-                  <Button variant={videoType === "other" ? "default" : "outline"} size="lg" onClick={() => { setVideoType("other"); setError(""); setErrorInfo(null); }} className="flex-1 w-full sm:w-auto">
-                    Other
-                  </Button>
-                </div>
+                <Select
+                  onValueChange={(id) => { setSelectedProgramId(id); setSelectedPhase(""); setSelectedVideoTitle(""); }}
+                  value={activeProgram?.id ?? ""}
+                >
+                  <SelectTrigger className="w-full text-lg h-12">
+                    <SelectValue placeholder="Select a Program" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {programs.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
+            )}
 
-              {videoType !== "other" && programs.length > 1 && (
+            {/* Phase Selection Dropdown (hidden for other type) */}
+            {videoType !== "other" && (
+              <div className="space-y-3">
+                <Label className="text-xl font-black uppercase flex items-center gap-2">
+                  <Code className="w-6 h-6" />
+                  Select Phase
+                </Label>
+                <Select
+                  onValueChange={(phase) => {
+                    setSelectedPhase(phase);
+                    if (isProjectOnlyPhase(phase)) {
+                      setVideoType("project");
+                    }
+                  }}
+                  value={selectedPhase}
+                >
+                  <SelectTrigger className="w-full text-lg h-12">
+                    <SelectValue placeholder={configLoading ? "Loading your syllabus…" : phaseNames.length ? "Select a Phase" : "No phases set up yet"} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {phaseNames.map((phase) => (
+                      <SelectItem key={phase} value={phase}>
+                        {phase}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+
+            {videoType !== "other" && selectedPhase && (!useServerPrompts || guideOverride) && (
+              <div className="space-y-2">
+                <RubricGuidanceButton
+                  onClick={() => setIsRubricGuideOpen(true)}
+                  label="What Makes a Good Project/Concept Explanation video ?"
+                />
+              </div>
+            )}
+
+            {/* Video Title Selection (only for concept explanation) */}
+            {videoType === "concept" && selectedPhase && (
+              <div className="space-y-3">
+                <Label className="text-xl font-black uppercase flex items-center gap-2">
+                  <Layout className="w-6 h-6" />
+                  Select Video Title
+                </Label>
+                <Select 
+                  onValueChange={setSelectedVideoTitle} 
+                  value={selectedVideoTitle}
+                  disabled={!selectedPhase}
+                >
+                  <SelectTrigger className="w-full text-lg h-12">
+                    <SelectValue placeholder="Select a Video Title" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {availableVideoTitles.map((title) => (
+                      <SelectItem key={title} value={title}>
+                        {title}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+
+            {/* Custom Prompt Input (only for other type) */}
+            {videoType === "other" && (
+              <div className="space-y-6">
                 <div className="space-y-3">
                   <Label className="text-xl font-black uppercase flex items-center gap-2">
-                    <Layout className="w-6 h-6" />
-                    Select Program
+                    <FileJson className="w-6 h-6" />
+                    Custom Evaluation Prompt
                   </Label>
-                  <Select onValueChange={(id) => { setSelectedProgramId(id); setSelectedPhase(""); setSelectedVideoTitle(""); }} value={activeProgram?.id ?? ""}>
-                    <SelectTrigger className="w-full text-lg h-12"><SelectValue placeholder="Select a Program" /></SelectTrigger>
-                    <SelectContent>{programs.map((p) => (<SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>))}</SelectContent>
-                  </Select>
+                  <textarea
+                    placeholder="Enter your custom evaluation criteria or specific aspects you want the AI to focus on when analyzing this video..."
+                    value={customPrompt}
+                    onChange={(e) => setCustomPrompt(e.target.value)}
+                    className="w-full min-h-[120px] p-4 border-4 border-foreground bg-background font-mono text-lg resize-vertical"
+                    rows={5}
+                  />
+                  <p className="text-sm text-muted-foreground">
+                    Describe what you want the AI to evaluate in your video. Be specific about the criteria, topics, or skills you want feedback on.
+                  </p>
                 </div>
-              )}
 
-              {videoType !== "other" && (
                 <div className="space-y-3">
-                  <Label className="text-xl font-black uppercase flex items-center gap-2"><Code className="w-6 h-6" />Select Phase</Label>
-                  <Select onValueChange={(phase) => { setSelectedPhase(phase); if (isProjectOnlyPhase(phase)) setVideoType("project"); }} value={selectedPhase}>
-                    <SelectTrigger className="w-full text-lg h-12"><SelectValue placeholder={configLoading ? "Loading your syllabus…" : phaseNames.length ? "Select a Phase" : "No phases set up yet"} /></SelectTrigger>
-                    <SelectContent>{phaseNames.map((phase) => (<SelectItem key={phase} value={phase}>{phase}</SelectItem>))}</SelectContent>
-                  </Select>
+                  <Label className="text-xl font-black uppercase flex items-center gap-2">
+                    <Sheet className="w-6 h-6" />
+                    Additional Context (Optional)
+                  </Label>
+                  <textarea
+                    placeholder="Add any additional context, rules, or details about the video that might help with evaluation. For example: target audience, specific requirements, background information, etc."
+                    value={customContext}
+                    onChange={(e) => setCustomContext(e.target.value)}
+                    className="w-full min-h-[100px] p-4 border-4 border-foreground bg-background font-mono text-lg resize-vertical"
+                    rows={4}
+                  />
+                  <p className="text-sm text-muted-foreground">
+                    Optional: Provide additional context, rules, or background information that might be relevant for the evaluation.
+                  </p>
                 </div>
-              )}
-
-              {videoType !== "other" && selectedPhase && (!useServerPrompts || guideOverride) && (
-                <div className="space-y-2"><RubricGuidanceButton onClick={() => setIsRubricGuideOpen(true)} label="What Makes a Good Project/Concept Explanation video ?" /></div>
-              )}
-
-              {videoType === "concept" && selectedPhase && (
-                <div className="space-y-3">
-                  <Label className="text-xl font-black uppercase flex items-center gap-2"><Layout className="w-6 h-6" />Select Video Title</Label>
-                  <Select onValueChange={setSelectedVideoTitle} value={selectedVideoTitle} disabled={!selectedPhase}>
-                    <SelectTrigger className="w-full text-lg h-12"><SelectValue placeholder="Select a Video Title" /></SelectTrigger>
-                    <SelectContent>{availableVideoTitles.map((title) => (<SelectItem key={title} value={title}>{title}</SelectItem>))}</SelectContent>
-                  </Select>
-                </div>
-              )}
-
-              {videoType === "other" && (
-                <div className="space-y-6">
-                  <div className="space-y-3">
-                    <Label className="text-xl font-black uppercase flex items-center gap-2"><FileJson className="w-6 h-6" />Custom Evaluation Prompt</Label>
-                    <textarea placeholder="Enter your custom evaluation criteria or specific aspects you want the AI to focus on when analyzing this video..." value={customPrompt} onChange={(e) => setCustomPrompt(e.target.value)} className="w-full min-h-[120px] p-4 border-4 border-foreground bg-background font-mono text-lg resize-vertical" rows={5} />
-                    <p className="text-sm text-muted-foreground">Describe what you want the AI to evaluate in your video. Be specific about the criteria, topics, or skills you want feedback on.</p>
-                  </div>
-                  <div className="space-y-3">
-                    <Label className="text-xl font-black uppercase flex items-center gap-2"><Sheet className="w-6 h-6" />Additional Context (Optional)</Label>
-                    <textarea placeholder="Add any additional context, rules, or details about the video that might help with evaluation." value={customContext} onChange={(e) => setCustomContext(e.target.value)} className="w-full min-h-[100px] p-4 border-4 border-foreground bg-background font-mono text-lg resize-vertical" rows={4} />
-                  </div>
-                </div>
-              )}
-
-              <div className="space-y-3">
-                <Label className="text-xl font-black uppercase flex items-center gap-2"><Youtube className="w-6 h-6" />YouTube Video URL (≤ 10 min video)</Label>
-                <Input type="url" placeholder="https://youtube.com/watch?v=..." value={videoUrl} onChange={(e) => setVideoUrl(e.target.value)} className="font-mono text-lg placeholder:font-mono" />
               </div>
+            )}
 
-              {errorInfo && (
-                <ErrorPanel error={errorInfo} evaluationType={videoType === "concept" ? "concept-accuracy" : videoType === "project" ? "project" : "custom"} onRetry={() => { setError(""); setErrorInfo(null); handleAnalyze(); }} onDismiss={() => { setError(""); setErrorInfo(null); }} />
-              )}
-
-              <motion.div whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}>
-                <Button onClick={handleAnalyze} size="lg" variant="default" className="w-full text-2xl h-16" disabled={isAnalyzing}>
-                  {isAnalyzing ? "🔄 ANALYZING..." : "🎯 ANALYZE VIDEO"}
-                </Button>
-              </motion.div>
-              {analysisStatus && <p className="text-center text-sm font-medium text-muted-foreground" role="status">{analysisStatus}</p>}
+            {/* Video URL Input */}
+            <div className="space-y-3">
+              <Label className="text-xl font-black uppercase flex items-center gap-2">
+                <Youtube className="w-6 h-6" />
+                YouTube Video URL (≤ 10 min video)
+              </Label>
+              <Input
+                type="url"
+                placeholder="https://youtube.com/watch?v=..."
+                value={videoUrl}
+                onChange={(e) => setVideoUrl(e.target.value)}
+                className="font-mono text-lg placeholder:font-mono"
+              />
             </div>
-          </Card>
+            
+            {/* Error Display with Detailed ErrorPanel */}
+            {errorInfo && (
+              <ErrorPanel
+                error={errorInfo}
+                evaluationType={
+                  videoType === "concept" ? "concept-accuracy" :
+                  videoType === "project" ? "project" :
+                  "custom"
+                }
+                onRetry={() => {
+                  setError("");
+                  setErrorInfo(null);
+                  handleAnalyze();
+                }}
+                onDismiss={() => {
+                  setError("");
+                  setErrorInfo(null);
+                }}
+              />
+            )}
+
+            {/* Analyze Button */}
+            <motion.div
+              whileHover={{ scale: 1.02 }}
+              whileTap={{ scale: 0.98 }}
+            >
+              <Button
+                onClick={handleAnalyze}
+                size="lg"
+                variant="default"
+                className="w-full text-2xl h-16"
+                disabled={isAnalyzing}
+              >
+                {isAnalyzing ? "🔄 ANALYZING..." : "🎯 ANALYZE VIDEO"}
+              </Button>
+            </motion.div>
+            {analysisStatus && (
+              <p className="text-center text-sm font-medium text-muted-foreground" role="status">
+                {analysisStatus}
+              </p>
+            )}
+          </div>
+        </Card>
         </MotionWrapper>
       </main>
 
-      <RubricGuidanceModal open={isRubricGuideOpen} onOpenChange={setIsRubricGuideOpen} videoType={videoType} selectedPhase={selectedPhase} override={useServerPrompts ? guideOverride : undefined} />
+      <RubricGuidanceModal
+        open={isRubricGuideOpen}
+        onOpenChange={setIsRubricGuideOpen}
+        videoType={videoType}
+        selectedPhase={selectedPhase}
+        override={useServerPrompts ? guideOverride : undefined}
+      />
+
       <Footer />
     </div>
   );
