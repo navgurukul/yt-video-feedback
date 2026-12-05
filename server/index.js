@@ -17,6 +17,7 @@ import { registerSuperRoutes } from './routes/super.js';
 import { registerFailedRequestRoutes, ensureFailedRequestsTable } from './routes/failedRequests.js';
 import { GEMINI_MODELS, resolveGeminiKey } from './lib/gemini.js';
 import { resolveEvaluationRequest, EvaluateRequestError } from './lib/evaluation-request.js';
+import { validateYouTubeVideo } from './lib/youtube-validation.js';
 
 // Load environment variables from .env when running via node
 dotenv.config();
@@ -99,6 +100,11 @@ app.post('/evaluate', async (req, res) => {
     const model = requestedModel || GEMINI_MODELS[0];
 
     if (!videoUrl) return res.status(400).json({ error: 'Missing videoUrl' });
+
+    const youtubeValidation = await validateYouTubeVideo(videoUrl);
+    if (youtubeValidation.statusCode !== 200 || !youtubeValidation.body.validation?.canEvaluate) {
+      return res.status(youtubeValidation.statusCode).json(youtubeValidation.body);
+    }
 
     // New clients send { videoAssignmentId, evaluationKind }: the server builds the prompt from the
     // institution's configuration. Legacy clients still send the prompt and rubric themselves.
@@ -1193,6 +1199,13 @@ app.post('/store-evaluation', async (req, res) => {
     console.error('Error storing evaluation:', err);
     res.status(500).json({ error: String(err) });
   }
+});
+
+// Dedicated endpoint for authenticated YouTube video validation
+app.post('/validate-youtube-video', async (req, res) => {
+  const { videoUrl } = req.body;
+  const result = await validateYouTubeVideo(videoUrl);
+  return res.status(result.statusCode).json(result.body);
 });
 
 // History, single evaluation, delete, manual evaluation, all evaluations (tenant-scoped)
