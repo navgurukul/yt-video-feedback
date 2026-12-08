@@ -71,7 +71,7 @@ app.get('/api/me', async (req, res) => {
 
 const PORT = process.env.PORT || 3001;
 const GEMINI_KEY = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
-
+// Gemini model fallback list lives in lib/gemini.js
 
 const isGeminiModelAvailabilityError = (errorString = '') =>
   /model.*(not found|unavailable|unsupported|quota|capacity)|(?:not found|unavailable|unsupported).*model/i.test(errorString) ||
