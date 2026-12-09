@@ -1,7 +1,7 @@
 -- ==================================================================================
 -- Dashboard component: Student Current Phase and Phase Scores
--- Database: TEST (test_ghar_central_db). Columns: campus_name, school_name, student_name, email, student_status, time_on_campus_days, total_present_days, write_grade, speak_grade, current_phase, expected_phase, phase1_score .. phase7_score
--- One row per student (Active, Intern in/out of campus, InActive). current_phase = last phase with a YT
+-- Database: TEST (test_ghar_central_db). One row per student with a score column per active configured phase.
+-- Current student roster (Active, Intern in/out of campus, InActive). current_phase = last phase with a YT
 -- result or a completed PA project + 1; expected_phase from days present (joining date minus leave days).
 -- ==================================================================================
 WITH
@@ -11,9 +11,9 @@ scope AS (                -- Navgurukul / School of Programming in the multi-ten
     JOIN public.programs p ON p.institution_id = i.id
    WHERE i.slug = 'navgurukul' AND p.name = 'School of Programming'
 ),
-nav_phases AS (           -- phase number = the "Phase N" in the phase name (sort order otherwise)
+nav_phases AS (
   SELECT ph.id AS phase_uuid,
-         COALESCE((regexp_match(ph.name, '^\s*Phase\s+(\d+)', 'i'))[1]::int, ph.sort_order) AS phase_no,
+         ROW_NUMBER() OVER (ORDER BY ph.sort_order, ph.name) AS phase_no,
          ph.name AS phase_name
     FROM public.phases ph
     JOIN scope s ON s.program_id = ph.program_id
@@ -38,17 +38,16 @@ students AS (        -- students (copied from production: tbl_ghar_*)
      AND s."Navgurukul_Email" IS NOT NULL
      AND TRIM(s."Navgurukul_Email") <> ''
 ),
-yt_project AS (           -- YT project-explanation evaluations; phase = the phase whose name the
-                          -- video was saved under (same rule as production)
+yt_project AS (           -- Prefer the linked configured phase; use exact phase name for legacy rows.
   SELECT e.id, LOWER(TRIM(e.email)) AS email, np.phase_no, np.phase_name, e.created_at,
          e.project_explanation_evaluationjson AS evaluation_json,
          (e.project_explanation_evaluationjson IS NOT NULL
           AND TRIM(e.project_explanation_evaluationjson) <> '') AS has_evaluation
     FROM public.tbl_ailabs_ytfeedback_project_evaluation e
     JOIN scope s ON s.institution_id = e.institution_id
-    JOIN nav_phases np ON LOWER(TRIM(np.phase_name)) = LOWER(TRIM(e.project_name))
-    -- To also count videos saved under an OLD phase name (production does not), use the
-    -- phase link instead:   JOIN nav_phases np ON np.phase_uuid = e.phase_id
+    JOIN nav_phases np
+      ON np.phase_uuid = e.phase_id
+      OR (e.phase_id IS NULL AND LOWER(TRIM(np.phase_name)) = LOWER(TRIM(e.project_name)))
 ),
 pa_project AS (           -- Project Analyzer projects, matched to a phase through their phase spec
   SELECT pp."_id" AS project_id, LOWER(TRIM(pu.email)) AS email, np.phase_no, np.phase_name,
@@ -172,9 +171,14 @@ SELECT b.campus_name,
        b.total_present_days,
        gw.grade AS write_grade,
        gs.grade AS speak_grade,
-       CASE WHEN b.last_phase IS NULL THEN 'Phase 1'
-            WHEN b.last_phase >= 7    THEN 'Phase 7'
-            ELSE CONCAT('Phase ', b.last_phase + 1) END AS current_phase,
+      CASE WHEN b.last_phase IS NULL THEN
+        (SELECT COALESCE((regexp_match(ph.phase_name, '^(Phase\s+\d+)', 'i'))[1], CONCAT('Phase ', ph.phase_no))
+           FROM nav_phases ph ORDER BY ph.phase_no LIMIT 1)
+            ELSE (SELECT COALESCE((regexp_match(ph.phase_name, '^(Phase\s+\d+)', 'i'))[1], CONCAT('Phase ', ph.phase_no))
+              FROM nav_phases ph
+                   WHERE ph.phase_no = LEAST(b.last_phase + 1,
+                     (SELECT MAX(phase_no) FROM nav_phases)))
+       END AS current_phase,
        CASE WHEN b.total_present_days BETWEEN 0   AND 30  THEN 'Induction'
             WHEN b.total_present_days BETWEEN 31  AND 35  THEN 'Phase 1'
             WHEN b.total_present_days BETWEEN 36  AND 48  THEN 'Phase 2'
@@ -185,22 +189,29 @@ SELECT b.campus_name,
             WHEN b.total_present_days BETWEEN 143 AND 157 THEN 'Phase 5'
             WHEN b.total_present_days BETWEEN 158 AND 167 THEN 'Phase 6'
             WHEN b.total_present_days BETWEEN 168 AND 212 THEN 'React'
-            WHEN b.total_present_days BETWEEN 213 AND 242 THEN 'Phase 7 Final Open-ended Project'
-            WHEN b.total_present_days BETWEEN 243 AND 422 THEN 'Milestone 2'
-            WHEN b.total_present_days BETWEEN 423 AND 512 THEN 'Milestone 3'
-            WHEN b.total_present_days BETWEEN 513 AND 602 THEN 'Milestone 4'
-            ELSE 'Milestone 4++' END AS expected_phase,
-       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 1) AS phase1_score,
-       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 2) AS phase2_score,
-       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 3) AS phase3_score,
-       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 4) AS phase4_score,
-       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 5) AS phase5_score,
-       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 6) AS phase6_score,
-       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 7) AS phase7_score
+            WHEN b.total_present_days BETWEEN 213 AND 242 THEN 'Phase 8 Final Open-ended Project'
+            WHEN b.total_present_days BETWEEN 243 AND 252 THEN 'Phase 9'
+            WHEN b.total_present_days BETWEEN 253 AND 262 THEN 'Phase 10'
+            WHEN b.total_present_days BETWEEN 263 AND 322 THEN 'Phase 11'
+            WHEN b.total_present_days BETWEEN 323 AND 352 THEN 'Phase 12'
+            WHEN b.total_present_days BETWEEN 353 AND 442 THEN 'Internship/Paid project'
+            WHEN b.total_present_days BETWEEN 443 AND 532 THEN 'Ready to Apply for Job'
+            ELSE 'Ready to Apply for Job(extended)' END AS expected_phase,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 1) AS phase_1_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 2) AS phase_2_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 3) AS phase_3_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 4) AS phase_4_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 5) AS phase_5_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 6) AS phase_6_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 7) AS phase_8_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 8) AS phase_9_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 9) AS phase_10_score,
+       MAX(sps.phase_score) FILTER (WHERE sps.phase_no = 10) AS phase_11_score
   FROM base b
   LEFT JOIN latest_grade gw ON gw.student_id = b.student_id AND gw.kind = 'write'
   LEFT JOIN latest_grade gs ON gs.student_id = b.student_id AND gs.kind = 'speak'
-  LEFT JOIN student_phase_scores sps ON sps.email = b.email
- GROUP BY b.campus_id, b.campus_name, b.student_school, b.student_name, b.email, b.student_status, b.joining_date,
-          b.time_on_campus_days, b.total_present_days, b.last_phase, gw.grade, gs.grade
- ORDER BY b.campus_name, b.student_name, b.email
+    LEFT JOIN student_phase_scores sps ON sps.email = b.email
+   GROUP BY b.campus_id, b.campus_name, b.student_school, b.student_name, b.email, b.student_status,
+         b.joining_date, b.time_on_campus_days, b.total_present_days, b.last_phase,
+         gw.grade, gs.grade
+   ORDER BY b.campus_name, b.student_name, b.email

@@ -12,9 +12,24 @@ scope AS (                -- Navgurukul / School of Programming in the multi-ten
     JOIN public.programs p ON p.institution_id = i.id
    WHERE i.slug = 'navgurukul' AND p.name = 'School of Programming'
 ),
-nav_phases AS (           -- phase number = the "Phase N" in the phase name (sort order otherwise)
+eligible_students AS (
+       SELECT DISTINCT ON (LOWER(TRIM(s."Navgurukul_Email")))
+                             LOWER(TRIM(s."Navgurukul_Email")) AS email,
+                             TRIM(c."Campus_Name") AS campus_name,
+                             TRIM(s."Select_School1") AS school_name
+              FROM public.tbl_ghar_add_student s
+              JOIN public.tbl_ghar_create_campus c ON c."ID"::text = s."Select_Campus"::text
+        WHERE s."Status" IN ('Active', 'Intern (In Campus)')
+               AND TRIM(s."Select_School1") IN ('School of Programming',
+                           'Bachelor of Computer Applications- Eternal 24-27',
+                           'Bachelor of Computer Applications- Eternal 25-28',
+                           'Bachelor of Computer Applications- Eternal 26-29')
+               AND NULLIF(TRIM(s."Navgurukul_Email"), '') IS NOT NULL
+        ORDER BY LOWER(TRIM(s."Navgurukul_Email")), c."ID"::text
+),
+nav_phases AS (
   SELECT ph.id AS phase_uuid,
-         COALESCE((regexp_match(ph.name, '^\s*Phase\s+(\d+)', 'i'))[1]::int, ph.sort_order) AS phase_no,
+                             ROW_NUMBER() OVER (ORDER BY ph.sort_order, ph.name) AS phase_no,
          ph.name AS phase_name
     FROM public.phases ph
     JOIN scope s ON s.program_id = ph.program_id
@@ -39,15 +54,16 @@ concept_videos AS (       -- concept videos of each phase; numbered as in the or
                    ON lv.phase_no = np.phase_no AND lv.title_key = LOWER(TRIM(va.title))
            WHERE va.video_type = 'concept' AND va.is_active) x
 ),
-concept_matches AS (      -- every concept-video evaluation x every video it matches: by video title,
+concept_matches AS (      -- eligible SOP students' evaluations x matching video titles,
                           -- or "title - phase name" (same rule as production)
-  SELECT ce.id, LOWER(TRIM(ce.email)) AS email, v.phase_no, v.phase_name,
+       SELECT ce.id, es.campus_name, es.school_name, LOWER(TRIM(ce.email)) AS email, v.phase_no, v.phase_name,
          v.video_uuid, v.video_number, v.video_title,
          ce.concept_explanation_accuracy::text AS concept_explanation_accuracy,
          ce.ability_to_explain_evaluation, ce.ability_to_explain_feedback, ce.concept_explanation_feedback,
          ce.created_at
     FROM public.tbl_ailabs_ytfeedback_concept_evaluations ce
-    JOIN scope s ON s.institution_id = ce.institution_id
+       JOIN eligible_students es ON es.email = LOWER(TRIM(ce.email))
+       JOIN scope s ON s.institution_id = ce.institution_id
     JOIN concept_videos v
       ON LOWER(TRIM(ce.page_name)) = LOWER(TRIM(v.video_title))
       OR LOWER(TRIM(ce.page_name)) = LOWER(TRIM(v.video_title || ' - ' || v.phase_name))
@@ -59,7 +75,9 @@ latest_evals AS (         -- latest evaluation per student and video
    ORDER BY email, video_uuid, created_at DESC
 )
 SELECT email,
-       phase_name,
+       campus_name,
+       school_name,
+       COALESCE((regexp_match(phase_name, '^(Phase\s+\d+)', 'i'))[1], CONCAT('Phase ', phase_no)) AS phase_name,
        video_number,
        video_title,
        ability_to_explain_evaluation,

@@ -1,7 +1,7 @@
 -- ==================================================================================
 -- Dashboard component: Weekly Campus Learning
--- Database: TEST (test_ghar_central_db). Columns: campus_name, week, active_students, Total Learnings, % Learning per Active Student, Youtube Project, Youtube Concept, Project Analyzer Projects
--- Learning activities per campus per week: YT project videos with a result, YT concept videos,
+-- Database: TEST (test_ghar_central_db). Columns include campus_name and school_name filters.
+-- Learning activities per campus, school, and week: YT project videos with a result, YT concept videos,
 -- completed Project Analyzer projects (time filter: week).
 -- ==================================================================================
 WITH
@@ -11,9 +11,9 @@ scope AS (                -- Navgurukul / School of Programming in the multi-ten
     JOIN public.programs p ON p.institution_id = i.id
    WHERE i.slug = 'navgurukul' AND p.name = 'School of Programming'
 ),
-nav_phases AS (           -- phase number = the "Phase N" in the phase name (sort order otherwise)
+nav_phases AS (
   SELECT ph.id AS phase_uuid,
-         COALESCE((regexp_match(ph.name, '^\s*Phase\s+(\d+)', 'i'))[1]::int, ph.sort_order) AS phase_no,
+         ROW_NUMBER() OVER (ORDER BY ph.sort_order, ph.name) AS phase_no,
          ph.name AS phase_name
     FROM public.phases ph
     JOIN scope s ON s.program_id = ph.program_id
@@ -38,17 +38,16 @@ eligible_students AS (        -- students (copied from production: tbl_ghar_*)
      AND s."Navgurukul_Email" IS NOT NULL
      AND TRIM(s."Navgurukul_Email") <> ''
 ),
-yt_project AS (           -- YT project-explanation evaluations; phase = the phase whose name the
-                          -- video was saved under (same rule as production)
+yt_project AS (           -- Prefer the linked configured phase; use exact phase name for legacy rows.
   SELECT e.id, LOWER(TRIM(e.email)) AS email, np.phase_no, np.phase_name, e.created_at,
          e.project_explanation_evaluationjson AS evaluation_json,
          (e.project_explanation_evaluationjson IS NOT NULL
           AND TRIM(e.project_explanation_evaluationjson) <> '') AS has_evaluation
     FROM public.tbl_ailabs_ytfeedback_project_evaluation e
     JOIN scope s ON s.institution_id = e.institution_id
-    JOIN nav_phases np ON LOWER(TRIM(np.phase_name)) = LOWER(TRIM(e.project_name))
-    -- To also count videos saved under an OLD phase name (production does not), use the
-    -- phase link instead:   JOIN nav_phases np ON np.phase_uuid = e.phase_id
+    JOIN nav_phases np
+      ON np.phase_uuid = e.phase_id
+      OR (e.phase_id IS NULL AND LOWER(TRIM(np.phase_name)) = LOWER(TRIM(e.project_name)))
 ),
 pa_project AS (           -- Project Analyzer projects, matched to a phase through their phase spec
   SELECT pp."_id" AS project_id, LOWER(TRIM(pu.email)) AS email, np.phase_no, np.phase_name,
@@ -65,35 +64,39 @@ pa_project AS (           -- Project Analyzer projects, matched to a phase throu
           AND np.phase_no = substring(pp.phase FROM 6)::int)
 ),
 campus_student_counts AS (
-  SELECT campus_id, campus_name, COUNT(DISTINCT email) AS active_students
+  SELECT campus_id, campus_name, student_school AS school_name, COUNT(DISTINCT email) AS active_students
     FROM eligible_students
-   GROUP BY campus_id, campus_name
+   GROUP BY campus_id, campus_name, student_school
 ),
 activity AS (
-  SELECT es.campus_id, es.campus_name, DATE_TRUNC('week', y.created_at)::date AS week, 'yt_project' AS source
+  SELECT es.campus_id, es.campus_name, es.student_school AS school_name,
+         DATE_TRUNC('week', y.created_at)::date AS week, 'yt_project' AS source
     FROM eligible_students es JOIN yt_project y ON y.email = es.email
    WHERE y.has_evaluation
   UNION ALL
-  SELECT es.campus_id, es.campus_name, DATE_TRUNC('week', p.evaluated_at)::date, 'pa_project'
+  SELECT es.campus_id, es.campus_name, es.student_school AS school_name,
+         DATE_TRUNC('week', p.evaluated_at)::date, 'pa_project'
     FROM eligible_students es JOIN pa_project p ON p.email = es.email
    WHERE p.status = 'completed' AND p.final_feedback IS NOT NULL
   UNION ALL
-  SELECT es.campus_id, es.campus_name, DATE_TRUNC('week', ce.created_at)::date, 'yt_concept'
+  SELECT es.campus_id, es.campus_name, es.student_school AS school_name,
+         DATE_TRUNC('week', ce.created_at)::date, 'yt_concept'
     FROM eligible_students es
     JOIN public.tbl_ailabs_ytfeedback_concept_evaluations ce ON LOWER(TRIM(ce.email)) = es.email
     JOIN scope s ON s.institution_id = ce.institution_id
    WHERE ce.ability_to_explain_evaluation IS NOT NULL
 ),
 weekly AS (
-  SELECT a.campus_name, a.week, c.active_students,
+  SELECT a.campus_name, a.school_name, a.week, c.active_students,
          COUNT(*) FILTER (WHERE a.source = 'yt_project') AS yt_project,
          COUNT(*) FILTER (WHERE a.source = 'yt_concept') AS yt_concept,
          COUNT(*) FILTER (WHERE a.source = 'pa_project') AS pa_project
     FROM activity a
-    JOIN campus_student_counts c ON c.campus_id = a.campus_id
-   GROUP BY a.campus_name, a.week, c.active_students
+    JOIN campus_student_counts c ON c.campus_id = a.campus_id AND c.school_name = a.school_name
+     GROUP BY a.campus_name, a.school_name, a.week, c.active_students
 )
 SELECT campus_name,
+       school_name,
        week,
        active_students,
        (yt_project + yt_concept + pa_project) AS "Total Learnings",
