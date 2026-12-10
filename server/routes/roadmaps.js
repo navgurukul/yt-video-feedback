@@ -16,12 +16,36 @@ const normalizeTargetDate = z.preprocess((value) => {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }, 'Must be a valid date'));
 
-const Intake = z.object({
+const ProfileData = z.object({
   name: z.string().trim().min(1).max(100),
   age: z.number().int().min(3).max(100),
   gender: z.string().trim().min(1).max(80),
   education: z.string().trim().min(1).max(500),
   currentStatus: z.enum(['student', 'job_seeker', 'working', 'homemaker', 'self_employed', 'other']),
+  currentAbility: z.enum(['beginner', 'developing', 'confident', 'advanced']),
+  currentStrengths: z.string().trim().min(3).max(400),
+  biggestChallenges: z.string().trim().min(3).max(500),
+  dailyHours: z.number().positive().max(16),
+  practicePreference: z.enum(['mixed', 'video', 'reading', 'role_play', 'projects', 'mentor']),
+  supportEnvironment: z.string().trim().min(2).max(300),
+  constraints: z.string().trim().max(500),
+}).strict();
+
+const ProfileInput = z.object({
+  profileName: z.string().trim().min(1).max(80),
+  relationship: z.enum(['self', 'spouse', 'child', 'parent', 'sibling', 'friend', 'relative', 'team_member', 'community_member', 'other']),
+  profile: ProfileData,
+}).strict();
+
+const Intake = z.object({
+  profileName: z.string().trim().min(1).max(80),
+  relationship: z.enum(['self', 'spouse', 'child', 'parent', 'sibling', 'friend', 'relative', 'team_member', 'community_member', 'other']),
+  name: z.string().trim().min(1).max(100),
+  age: z.number().int().min(3).max(100),
+  gender: z.string().trim().min(1).max(80),
+  education: z.string().trim().min(1).max(500),
+  currentStatus: z.enum(['student', 'job_seeker', 'working', 'homemaker', 'self_employed', 'other']),
+  goalScope: z.enum(['personal', 'family', 'friends', 'education', 'career', 'business', 'community', 'society', 'health', 'travel', 'other']),
   goalCategory: z.enum(['career', 'communication', 'confidence', 'travel', 'sales', 'school', 'business', 'other']),
   specificGoal: z.string().trim().min(10).max(500),
   targetSituations: z.string().trim().max(400),
@@ -54,6 +78,7 @@ const Activity = z.object({
 const WeeklyPlanEntry = z.object({
   week: z.number().int().min(1).max(260),
   phase: z.string().min(1).max(100),
+  phase_note: z.string().min(1).max(300).optional(),
   focus: z.string().min(1).max(300),
   estimatedMinutes: z.number().int().min(10).max(6720),
   evidence: z.string().min(1).max(300),
@@ -177,6 +202,40 @@ function assertEditableRoadmap(baseline, edited) {
 }
 
 export function registerRoadmapRoutes(app) {
+  app.get('/api/roadmaps/profiles', handle(async (req, res) => {
+    const result = await pgPool.query(
+      `SELECT id, profile_name, relationship, profile_data, created_at, updated_at
+         FROM learner_profiles WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 50`,
+      [req.user.id],
+    );
+    res.json(result.rows);
+  }));
+
+  app.post('/api/roadmaps/profiles', handle(async (req, res) => {
+    const input = ProfileInput.parse(req.body);
+    const result = await pgPool.query(
+      `INSERT INTO learner_profiles (user_id, profile_name, relationship, profile_data)
+       VALUES ($1,$2,$3,$4::jsonb)
+       ON CONFLICT (user_id, profile_name) DO UPDATE
+          SET relationship = EXCLUDED.relationship,
+              profile_data = EXCLUDED.profile_data,
+              updated_at = NOW()
+       RETURNING id, profile_name, relationship, profile_data, created_at, updated_at`,
+      [req.user.id, input.profileName, input.relationship, JSON.stringify(input.profile)],
+    );
+    res.status(201).json(result.rows[0]);
+  }));
+
+  app.delete('/api/roadmaps/profiles/:id', handle(async (req, res) => {
+    const id = uuid.parse(req.params.id);
+    const result = await pgPool.query(
+      'DELETE FROM learner_profiles WHERE id = $1 AND user_id = $2 RETURNING id',
+      [id, req.user.id],
+    );
+    if (!result.rowCount) throw new HttpError(404, 'Profile not found');
+    res.status(204).end();
+  }));
+
   app.post('/api/roadmaps/generate', handle(async (req, res) => {
     const intake = Intake.parse(req.body);
     await reserveGeneration(req.user.id);
@@ -186,6 +245,7 @@ export function registerRoadmapRoutes(app) {
       learnerContext: {
         educationAndExperience: intake.education,
         currentStatus: intake.currentStatus,
+        goalScope: intake.goalScope,
         goalCategory: intake.goalCategory,
         specificGoal: intake.specificGoal,
         targetSituations: intake.targetSituations || null,
@@ -258,6 +318,7 @@ export function registerRoadmapRoutes(app) {
         const chunkPrompt = JSON.stringify({
           planningDate: new Date().toISOString().slice(0, 10),
           learnerContext: {
+            goalScope: intake.goalScope,
             goalCategory: intake.goalCategory,
             specificGoal: intake.specificGoal,
             targetDate: intake.targetDate,
@@ -276,8 +337,9 @@ export function registerRoadmapRoutes(app) {
           completionRequirement: `Return exactly ${expectedEntryCount} entries, one for every week from ${startWeek} through ${endWeek}, with no omitted or extra weeks.`,
           outputSchema: {
             weeklyPlan: [{
-              week: 'integer in the requested range', phase: 'phase name', focus: 'specific measurable weekly outcome',
-              estimatedMinutes: 'integer within the learner weekly capacity', evidence: 'observable evidence', checkpoint: 'decision rule for repeat, adjust, or advance',
+              week: 'integer in the requested range', phase: 'phase name', phase_note: 'optional short phase explanation',
+              focus: 'specific measurable weekly outcome', estimatedMinutes: 'integer within the learner weekly capacity',
+              evidence: 'observable evidence', checkpoint: 'decision rule for repeat, adjust, or advance',
             }],
           },
         });
@@ -341,8 +403,14 @@ export function registerRoadmapRoutes(app) {
          RETURNING id, target_role, current_roadmap, generation_version, created_at, updated_at`,
         [req.user.id, req.tenant?.institutionId ?? null, generated.targetRole,
           JSON.stringify({
+            profileName: intake.profileName,
+            relationship: intake.relationship,
+            name: intake.name,
+            age: intake.age,
+            gender: intake.gender,
             educationAndExperience: intake.education,
             currentStatus: intake.currentStatus,
+            goalScope: intake.goalScope,
             goalCategory: intake.goalCategory,
             specificGoal: intake.specificGoal,
             targetSituations: intake.targetSituations || null,
@@ -350,6 +418,7 @@ export function registerRoadmapRoutes(app) {
             currentAbility: intake.currentAbility,
             currentStrengths: intake.currentStrengths,
             biggestChallenges: intake.biggestChallenges,
+            dailyHours: intake.weeklyHours / 7,
             weeklyHours: intake.weeklyHours,
             practicePreference: intake.practicePreference,
             supportEnvironment: intake.supportEnvironment,
@@ -368,7 +437,7 @@ export function registerRoadmapRoutes(app) {
     } finally { client.release(); }
 
     await audit(req, 'generate', 'learner_roadmap', saved.id, {
-      currentStatus: intake.currentStatus, milestoneCount: generated.milestones.length,
+      currentStatus: intake.currentStatus, goalScope: intake.goalScope, milestoneCount: generated.milestones.length,
     }, req.tenant?.institutionId ?? null);
     res.status(201).json({ id: saved.id, roadmap: saved.current_roadmap, generatedAt: saved.created_at, disclaimer: DISCLAIMER });
   }));
@@ -474,8 +543,9 @@ export function registerRoadmapRoutes(app) {
           WHERE a.roadmap_id = $1 AND a.user_id = $2 ORDER BY a.created_at`, [id, req.user.id]),
     ]);
     res.json({
-      id: roadmap.id, targetRole: roadmap.target_role, roadmap: roadmap.current_roadmap,
-      generatedRoadmap: roadmap.generated_roadmap, generationVersion: roadmap.generation_version,
+      id: roadmap.id, targetRole: roadmap.target_role, learnerContext: roadmap.learner_context,
+      roadmap: roadmap.current_roadmap, generatedRoadmap: roadmap.generated_roadmap,
+      generationVersion: roadmap.generation_version,
       changeHistory: roadmap.change_history, progress: progress.rows,
       attempts: attempts.rows.map((attempt) => ({
         id: attempt.id, milestone_id: attempt.milestone_id, activity_id: attempt.activity_id,

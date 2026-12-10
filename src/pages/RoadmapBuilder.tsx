@@ -24,6 +24,7 @@ interface RoadmapActivity {
 interface WeeklyPlanEntry {
   week: number;
   phase: string;
+  phase_note?: string;
   focus: string;
   estimatedMinutes: number;
   evidence: string;
@@ -53,22 +54,41 @@ interface GeneratedRoadmap {
 }
 
 interface SavedRoadmap { id: string; target_role: string; created_at: string; updated_at: string; milestone_count: number; passed_count: number }
+interface SavedProfile {
+  id: string;
+  profile_name: string;
+  relationship: string;
+  profile_data: {
+    name: string;
+    age: number;
+    gender: string;
+    education: string;
+    currentStatus: string;
+    currentAbility: string;
+    currentStrengths: string;
+    biggestChallenges: string;
+    dailyHours: number;
+    practicePreference: string;
+    supportEnvironment: string;
+    constraints: string;
+  };
+}
 interface MilestoneProgress { milestone_id: string; status: string; skip_reason: string | null }
 interface EvaluationReference { type: "concept" | "project" | "custom"; id: number }
 interface TrustedEvaluationReceipt { id: string; kind: string; result: Record<string, unknown>; config: Record<string, unknown>; model: string | null; videoUrl: string }
 interface ActivityAttempt { id: string; milestone_id: string; activity_id: string; attempt_number: number; status: string; score: number | null; evidence_text: string; evidence_url: string | null; assessor_feedback: string | null; evaluationReference: EvaluationReference | null; trustedEvaluationResults: TrustedEvaluationReceipt[]; created_at: string }
 
 const initialForm = {
-  name: "", age: "12", gender: "", education: "", currentStatus: "student",
-  goalCategory: "career", specificGoal: "", targetSituations: "", targetDate: "",
+  profileName: "My profile", relationship: "self", name: "", age: "12", gender: "", education: "", currentStatus: "student",
+  goalScope: "personal", goalCategory: "career", specificGoal: "", targetSituations: "", targetDate: "",
   currentAbility: "beginner", currentStrengths: "", biggestChallenges: "",
   dailyHours: "1", practicePreference: "mixed", supportEnvironment: "",
   constraints: "", successEvidence: "", salesContext: "", consent: false,
 };
 
 const developmentForm = {
-  name: "Aadiraj", age: "14", gender: "Male", education: "Aadiraj is studying in 7th standard of CBSC school in Maharashtra India", currentStatus: "student",
-  goalCategory: "career", specificGoal: "I want to be enrolled to IIT Bombay Computer Science graduate in 2031", targetSituations: "In studying, at school, while attempting exams", targetDate: "2031-10-03",
+  profileName: "Aadiraj", relationship: "child", name: "Aadiraj", age: "14", gender: "Male", education: "Aadiraj is studying in 7th standard of CBSC school in Maharashtra India", currentStatus: "student",
+  goalScope: "family", goalCategory: "career", specificGoal: "I want to be enrolled to IIT Bombay Computer Science graduate in 2031", targetSituations: "In studying, at school, while attempting exams", targetDate: "2031-10-03",
   currentAbility: "beginner", currentStrengths: "I am good at maths, chess, and I can solve more than 18 types of Rubik's cubes", biggestChallenges: "Public speaking, English writing and speaking skills, and shyness at school",
   dailyHours: "5", practicePreference: "mixed", supportEnvironment: "Parents",
   constraints: "I have my parents' smartphone and laptop", successEvidence: "Improved communication skills, improved explanation skills, improved public speaking, and good academic marks", salesContext: "", consent: false,
@@ -96,6 +116,7 @@ export default function RoadmapBuilder() {
   const [roadmap, setRoadmap] = useState<GeneratedRoadmap | null>(null);
   const [roadmapId, setRoadmapId] = useState("");
   const [savedRoadmaps, setSavedRoadmaps] = useState<SavedRoadmap[]>([]);
+  const [savedProfiles, setSavedProfiles] = useState<SavedProfile[]>([]);
   const [progress, setProgress] = useState<MilestoneProgress[]>([]);
   const [attempts, setAttempts] = useState<ActivityAttempt[]>([]);
   const [practiceReady, setPracticeReady] = useState(false);
@@ -110,16 +131,112 @@ export default function RoadmapBuilder() {
   const [busy, setBusy] = useState(false);
 
   const refreshSaved = async () => {
-    try { setSavedRoadmaps(await requestJson<SavedRoadmap[]>("/api/roadmaps")); }
-    catch { /* Signed-out visitors can still view the intake; saved items load after sign-in. */ }
+    try {
+      const [roadmaps, profiles] = await Promise.all([
+        requestJson<SavedRoadmap[]>("/api/roadmaps"),
+        requestJson<SavedProfile[]>("/api/roadmaps/profiles"),
+      ]);
+      setSavedRoadmaps(roadmaps);
+      setSavedProfiles(profiles);
+    } catch { /* Signed-out visitors can still view the intake; saved items load after sign-in. */ }
   };
 
   useEffect(() => { void refreshSaved(); }, []);
 
+  const applyProfile = (savedProfile: SavedProfile) => {
+    const profile = savedProfile.profile_data;
+    setForm((current) => ({
+      ...current,
+      profileName: savedProfile.profile_name,
+      relationship: savedProfile.relationship,
+      name: profile.name,
+      age: String(profile.age),
+      gender: profile.gender,
+      education: profile.education,
+      currentStatus: profile.currentStatus,
+      currentAbility: profile.currentAbility,
+      currentStrengths: profile.currentStrengths,
+      biggestChallenges: profile.biggestChallenges,
+      dailyHours: String(profile.dailyHours),
+      practicePreference: profile.practicePreference,
+      supportEnvironment: profile.supportEnvironment,
+      constraints: profile.constraints,
+      consent: false,
+    }));
+    setError("");
+  };
+
+  const saveProfile = async () => {
+    if (!form.profileName.trim() || !form.name.trim()) return;
+    setBusy(true); setError("");
+    try {
+      await requestJson("/api/roadmaps/profiles", "POST", {
+        profileName: form.profileName.trim(),
+        relationship: form.relationship,
+        profile: {
+          name: form.name.trim(), age: Number(form.age), gender: form.gender,
+          education: form.education.trim(), currentStatus: form.currentStatus,
+          currentAbility: form.currentAbility, currentStrengths: form.currentStrengths.trim(),
+          biggestChallenges: form.biggestChallenges.trim(), dailyHours: Number(form.dailyHours),
+          practicePreference: form.practicePreference, supportEnvironment: form.supportEnvironment.trim(),
+          constraints: form.constraints.trim(),
+        },
+      });
+      await refreshSaved();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save profile"); }
+    finally { setBusy(false); }
+  };
+
+  const deleteProfile = async (profile: SavedProfile) => {
+    if (!window.confirm(`Delete saved profile “${profile.profile_name}”?`)) return;
+    setBusy(true); setError("");
+    try {
+      await requestJson(`/api/roadmaps/profiles/${encodeURIComponent(profile.id)}`, "DELETE");
+      await refreshSaved();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not delete profile"); }
+    finally { setBusy(false); }
+  };
+
   const openRoadmap = async (id: string) => {
     setBusy(true); setError("");
     try {
-      const saved = await requestJson<{ id: string; roadmap: GeneratedRoadmap; progress: MilestoneProgress[]; attempts: ActivityAttempt[]; practiceReady: boolean }>(`/api/roadmaps/${id}`);
+      const saved = await requestJson<{
+        id: string;
+        learnerContext?: Record<string, unknown>;
+        roadmap: GeneratedRoadmap;
+        progress: MilestoneProgress[];
+        attempts: ActivityAttempt[];
+        practiceReady: boolean;
+      }>(`/api/roadmaps/${id}`);
+      const context = saved.learnerContext;
+      if (context) {
+        const weeklyHours = Number(context.weeklyHours) || 7;
+        setForm((current) => ({
+          ...current,
+          profileName: String(context.profileName ?? current.profileName),
+          relationship: String(context.relationship ?? current.relationship),
+          name: String(context.name ?? current.name),
+          age: String(context.age ?? current.age),
+          gender: String(context.gender ?? current.gender),
+          education: String(context.educationAndExperience ?? current.education),
+          currentStatus: String(context.currentStatus ?? current.currentStatus),
+          goalScope: String(context.goalScope ?? current.goalScope),
+          goalCategory: String(context.goalCategory ?? current.goalCategory),
+          specificGoal: String(context.specificGoal ?? current.specificGoal),
+          targetSituations: String(context.targetSituations ?? current.targetSituations),
+          targetDate: String(context.targetDate ?? current.targetDate),
+          currentAbility: String(context.currentAbility ?? current.currentAbility),
+          currentStrengths: String(context.currentStrengths ?? current.currentStrengths),
+          biggestChallenges: String(context.biggestChallenges ?? current.biggestChallenges),
+          dailyHours: String(context.dailyHours ?? weeklyHours / 7),
+          practicePreference: String(context.practicePreference ?? current.practicePreference),
+          supportEnvironment: String(context.supportEnvironment ?? current.supportEnvironment),
+          constraints: String(context.constraints ?? current.constraints),
+          successEvidence: String(context.successEvidence ?? current.successEvidence),
+          salesContext: String(context.salesContext ?? current.salesContext),
+          consent: false,
+        }));
+      }
       setRoadmapId(saved.id); setRoadmap(saved.roadmap); setProgress(saved.progress); setAttempts(saved.attempts);
       setPracticeReady(saved.practiceReady);
       setEditing(false); setDraft(null);
@@ -138,9 +255,10 @@ export default function RoadmapBuilder() {
     setBusy(true); setError(""); setRoadmap(null);
     try {
       const payload = await requestJson<{ id: string; roadmap: GeneratedRoadmap; disclaimer: string }>("/api/roadmaps/generate", "POST", {
+          profileName: form.profileName.trim(), relationship: form.relationship,
           name: form.name.trim(), age: Number(form.age), gender: form.gender,
           education: form.education.trim(), currentStatus: form.currentStatus,
-          goalCategory: form.goalCategory, specificGoal: form.specificGoal.trim(),
+          goalScope: form.goalScope, goalCategory: form.goalCategory, specificGoal: form.specificGoal.trim(),
           targetSituations: form.targetSituations.trim(), targetDate: form.targetDate,
           currentAbility: form.currentAbility, currentStrengths: form.currentStrengths.trim(),
           biggestChallenges: form.biggestChallenges.trim(), weeklyHours: Number(form.dailyHours) * 7,
@@ -278,6 +396,38 @@ export default function RoadmapBuilder() {
           <p className="mt-1 text-sm text-muted-foreground">Describe your current situation and your goal to get a first practice roadmap.</p>
         </div>
         <Notice kind="error">{error}</Notice>
+        <Card className="p-5 space-y-3">
+          <h2 className="font-black uppercase">Who is this goal for?</h2>
+          <p className="text-sm text-muted-foreground">Choose a goal type. You can create separate plans for yourself or people you support.</p>
+          <div className="flex flex-wrap gap-2">
+            {[
+              ["personal", "Personal", "Confidence, wellbeing, habits, or independence"],
+              ["family", "Family", "Child education, parenting, or household goals"],
+              ["friends", "Friends", "Shared learning, communication, or a group challenge"],
+              ["education", "Education", "School, college, entrance exams, or scholarships"],
+              ["career", "Career", "Jobs, interviews, promotion, or professional skills"],
+              ["business", "Business", "Startup, self-employment, or income growth"],
+              ["community", "Community", "Local groups, volunteering, or neighbourhood projects"],
+              ["society", "Society", "Public service, civic action, or social initiatives"],
+              ["health", "Health", "Fitness, nutrition, sleep, or healthy routines"],
+              ["travel", "Travel", "Safe independent travel or language preparation"],
+              ["other", "Other", "Any meaningful goal not listed above"],
+            ].map(([value, label, description]) => <Button key={value} type="button" size="sm" variant={form.goalScope === value ? "default" : "outline"} onClick={() => setForm({ ...form, goalScope: value })} title={description}>{label}</Button>)}
+          </div>
+          <p className="text-xs text-muted-foreground">Selected: <strong>{form.goalScope}</strong></p>
+        </Card>
+        {savedProfiles.length > 0 && (
+          <Card className="p-5 space-y-3">
+            <h2 className="font-black uppercase">Saved profiles</h2>
+            <p className="text-sm text-muted-foreground">Load a saved person instead of entering their background again.</p>
+            <div className="flex flex-wrap gap-2">
+              {savedProfiles.map((profile) => <div key={profile.id} className="flex items-center gap-1 border-2 border-foreground p-1">
+                <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => applyProfile(profile)}>{profile.profile_name} · {profile.relationship.replace(/_/g, " ")}</Button>
+                <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => deleteProfile(profile)} aria-label={`Delete ${profile.profile_name}`}>Delete</Button>
+              </div>)}
+            </div>
+          </Card>
+        )}
         {savedRoadmaps.length > 0 && (
           <Card className="p-5 space-y-3">
             <h2 className="font-black uppercase">Your saved roadmaps</h2>
@@ -293,6 +443,23 @@ export default function RoadmapBuilder() {
             <SectionTitle>Your starting point and goal</SectionTitle>
             <p className="-mt-3 text-sm text-muted-foreground">Write as specifically as you can. Examples are shown to help you describe your situation; you do not need perfect English.</p>
             <div className="grid gap-4 md:grid-cols-2">
+              <Field label="Profile name" hint="For example: My profile, Aadiraj, or My parent.">
+                <Input required maxLength={80} value={form.profileName} onChange={(event) => setForm({ ...form, profileName: event.target.value })} />
+              </Field>
+              <Field label="Relationship">
+                <select className={selectClass} value={form.relationship} onChange={(event) => setForm({ ...form, relationship: event.target.value })}>
+                  <option value="self">Myself</option>
+                  <option value="spouse">Spouse</option>
+                  <option value="child">Child</option>
+                  <option value="parent">Parent</option>
+                  <option value="sibling">Sibling</option>
+                  <option value="friend">Friend</option>
+                  <option value="relative">Relative</option>
+                  <option value="team_member">Team member</option>
+                  <option value="community_member">Community member</option>
+                  <option value="other">Other</option>
+                </select>
+              </Field>
               <Field label="Name">
                 <Input required maxLength={100} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
               </Field>
@@ -392,6 +559,10 @@ export default function RoadmapBuilder() {
                 </Field>
               </div>}
             </div>
+            <div className="flex flex-wrap items-center gap-3 border-t-2 border-foreground pt-4">
+              <Button type="button" variant="outline" disabled={busy || !form.profileName.trim() || !form.name.trim()} onClick={saveProfile}>Save this profile</Button>
+              <p className="text-sm text-muted-foreground">Save the person’s reusable details once, then load them for a new goal.</p>
+            </div>
             <label className="flex items-start gap-3 text-sm font-bold">
               <input className="mt-1" type="checkbox" required checked={form.consent} onChange={(event) => setForm({ ...form, consent: event.target.checked })} />
               <span>I agree to send my goal, background, practice capacity, and constraints to the configured AI provider to generate this roadmap. My name and gender are not sent to the provider.</span>
@@ -426,7 +597,7 @@ export default function RoadmapBuilder() {
                 {displayedRoadmap.weeklyPlan.map((week) => <div key={week.week} className="grid gap-2 border-b-2 border-foreground p-3 last:border-b-0 md:grid-cols-[5rem_9rem_1fr]">
                   <span className="font-black">Week {week.week}</span>
                   <span className="text-xs font-bold uppercase text-muted-foreground">{week.phase} · {week.estimatedMinutes} min</span>
-                  <div><p className="font-bold">{week.focus}</p><p className="text-sm"><strong>Evidence:</strong> {week.evidence}</p><p className="text-sm"><strong>Checkpoint:</strong> {week.checkpoint}</p></div>
+                  <div><p className="font-bold">{week.focus}</p>{week.phase_note && <p className="text-sm text-muted-foreground">{week.phase_note}</p>}<p className="text-sm"><strong>Evidence:</strong> {week.evidence}</p><p className="text-sm"><strong>Checkpoint:</strong> {week.checkpoint}</p></div>
                 </div>)}
               </div>
             </Card>}
