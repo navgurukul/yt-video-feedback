@@ -17,6 +17,8 @@ interface RoadmapActivity {
   evidence: string;
   passCriteria: string;
   passThreshold: number;
+  estimatedMinutes?: number;
+  practiceType?: "lesson" | "role_play" | "real_world" | "reflection" | "assessment";
 }
 
 interface RoadmapMilestone {
@@ -26,6 +28,8 @@ interface RoadmapMilestone {
   required: boolean;
   competencies: string[];
   activities: RoadmapActivity[];
+  timeframe?: string;
+  reviewCheckpoint?: string;
 }
 
 interface GeneratedRoadmap {
@@ -40,7 +44,13 @@ interface EvaluationReference { type: "concept" | "project" | "custom"; id: numb
 interface TrustedEvaluationReceipt { id: string; kind: string; result: Record<string, unknown>; config: Record<string, unknown>; model: string | null; videoUrl: string }
 interface ActivityAttempt { id: string; milestone_id: string; activity_id: string; attempt_number: number; status: string; score: number | null; evidence_text: string; evidence_url: string | null; assessor_feedback: string | null; evaluationReference: EvaluationReference | null; trustedEvaluationResults: TrustedEvaluationReceipt[]; created_at: string }
 
-const initialForm = { name: "", age: "18", gender: "", education: "", currentStatus: "student", desiredRole: "", consent: false };
+const initialForm = {
+  name: "", age: "12", gender: "", education: "", currentStatus: "student",
+  goalCategory: "career", specificGoal: "", targetSituations: "", targetDate: "",
+  currentAbility: "beginner", currentStrengths: "", biggestChallenges: "",
+  weeklyHours: "5", practicePreference: "mixed", supportEnvironment: "",
+  constraints: "", successEvidence: "", salesContext: "", consent: false,
+};
 
 async function requestJson<T>(path: string, method = "GET", body?: unknown): Promise<T> {
   const response = await apiFetch(path, {
@@ -49,7 +59,10 @@ async function requestJson<T>(path: string, method = "GET", body?: unknown): Pro
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const payload = response.status === 204 ? null : await response.json().catch(() => null);
-  if (!response.ok) throw new Error(payload?.error || payload?.message || `Request failed (${response.status})`);
+  if (!response.ok) {
+    const details = Array.isArray(payload?.details) ? `\n${payload.details.join("\n")}` : "";
+    throw new Error(`${payload?.error || payload?.message || `Request failed (${response.status})`}${details}`);
+  }
   return payload as T;
 }
 
@@ -105,7 +118,13 @@ export default function RoadmapBuilder() {
       const payload = await requestJson<{ id: string; roadmap: GeneratedRoadmap; disclaimer: string }>("/api/roadmaps/generate", "POST", {
           name: form.name.trim(), age: Number(form.age), gender: form.gender,
           education: form.education.trim(), currentStatus: form.currentStatus,
-          desiredRole: form.desiredRole.trim(), consentToAIProcessing: form.consent,
+          goalCategory: form.goalCategory, specificGoal: form.specificGoal.trim(),
+          targetSituations: form.targetSituations.trim(), targetDate: form.targetDate,
+          currentAbility: form.currentAbility, currentStrengths: form.currentStrengths.trim(),
+          biggestChallenges: form.biggestChallenges.trim(), weeklyHours: Number(form.weeklyHours),
+          practicePreference: form.practicePreference, supportEnvironment: form.supportEnvironment.trim(),
+          constraints: form.constraints.trim(), successEvidence: form.successEvidence.trim(),
+          salesContext: form.salesContext.trim(), consentToAIProcessing: form.consent,
       });
       setRoadmapId(payload.id);
       setRoadmap(payload.roadmap as GeneratedRoadmap);
@@ -250,12 +269,13 @@ export default function RoadmapBuilder() {
         <Card className="p-6">
           <form onSubmit={generate} className="space-y-5">
             <SectionTitle>Your starting point and goal</SectionTitle>
+            <p className="-mt-3 text-sm text-muted-foreground">Write as specifically as you can. Examples are shown to help you describe your situation; you do not need perfect English.</p>
             <div className="grid gap-4 md:grid-cols-2">
               <Field label="Name">
                 <Input required maxLength={100} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
               </Field>
-              <Field label="Age" hint="This first release is for adults 18 and older.">
-                <Input required type="number" min={18} max={100} value={form.age} onChange={(event) => setForm({ ...form, age: event.target.value })} />
+              <Field label="Age" hint="Enter the learner's age. Parents can create a roadmap for a child.">
+                <Input required type="number" min={3} max={100} value={form.age} onChange={(event) => setForm({ ...form, age: event.target.value })} />
               </Field>
               <Field label="Gender">
                 <Input required maxLength={80} value={form.gender} onChange={(event) => setForm({ ...form, gender: event.target.value })} placeholder="Enter your gender or preference" />
@@ -265,23 +285,94 @@ export default function RoadmapBuilder() {
                   <option value="student">Student</option>
                   <option value="job_seeker">Job seeker</option>
                   <option value="working">Currently working</option>
+                  <option value="homemaker">Homemaker</option>
+                  <option value="self_employed">Self-employed</option>
                   <option value="other">Other</option>
                 </select>
               </Field>
               <div className="md:col-span-2">
-                <Field label="Education and skills so far">
-                  <textarea className={textareaClass} rows={3} maxLength={300} required value={form.education} onChange={(event) => setForm({ ...form, education: event.target.value })} placeholder="Education, courses, or skills you have already practised" />
+                <Field label="Education, experience, and skills so far" hint="Example: I completed Class 12, know basic English, and have worked in a shop for one year.">
+                  <textarea className={textareaClass} rows={3} maxLength={500} required value={form.education} onChange={(event) => setForm({ ...form, education: event.target.value })} placeholder="Describe your education, experience, and anything you already practise" />
+                </Field>
+              </div>
+              <Field label="What kind of goal is this?">
+                <select className={selectClass} value={form.goalCategory} onChange={(event) => setForm({ ...form, goalCategory: event.target.value })}>
+                  <option value="career">Career or job</option>
+                  <option value="communication">Communication or English speaking</option>
+                  <option value="confidence">Confidence and self-expression</option>
+                  <option value="travel">Independent travel</option>
+                  <option value="sales">Sales or customer communication</option>
+                  <option value="school">School or parent communication</option>
+                  <option value="business">Business or self-employment</option>
+                  <option value="other">Other life skill</option>
+                </select>
+              </Field>
+              <Field label="Target date" hint="Choose a realistic date when you want to demonstrate the result.">
+                <Input required type="date" value={form.targetDate} onChange={(event) => setForm({ ...form, targetDate: event.target.value })} />
+              </Field>
+              <div className="md:col-span-2">
+                <Field label="What do you want to be able to do?" hint="Examples: Speak English confidently at an airport; explain products clearly to customers; communicate with my child's teacher; travel alone safely.">
+                  <textarea className={textareaClass} rows={3} maxLength={500} required value={form.specificGoal} onChange={(event) => setForm({ ...form, specificGoal: event.target.value })} placeholder="Describe the result you want in one or two sentences" />
                 </Field>
               </div>
               <div className="md:col-span-2">
-                <Field label="What do you want to become?">
-                  <Input required maxLength={300} value={form.desiredRole} onChange={(event) => setForm({ ...form, desiredRole: event.target.value })} placeholder="For example: junior web developer" />
+                <Field label="Where will you use this skill?" hint="Examples: shop counters, parent-teacher meetings, airports, hotels, taxis, phone calls, interviews, or online meetings.">
+                  <textarea className={textareaClass} rows={2} maxLength={400} required value={form.targetSituations} onChange={(event) => setForm({ ...form, targetSituations: event.target.value })} placeholder="List the real situations where you want to perform better" />
                 </Field>
               </div>
+              <Field label="Your current ability">
+                <select className={selectClass} value={form.currentAbility} onChange={(event) => setForm({ ...form, currentAbility: event.target.value })}>
+                  <option value="beginner">Beginner: I need step-by-step guidance</option>
+                  <option value="developing">Developing: I can try but lack confidence</option>
+                  <option value="confident">Confident: I need refinement and practice</option>
+                  <option value="advanced">Advanced: I want specialised improvement</option>
+                </select>
+              </Field>
+              <Field label="Hours you can practise each week" hint="Be realistic. A consistent 3 hours is better than an impossible 20 hours.">
+                <Input required type="number" min={1} max={60} value={form.weeklyHours} onChange={(event) => setForm({ ...form, weeklyHours: event.target.value })} />
+              </Field>
+              <div className="md:col-span-2">
+                <Field label="What can you already do well?" hint="Example: I can understand simple English and explain a product's price, but I struggle when customers ask detailed questions.">
+                  <textarea className={textareaClass} rows={2} maxLength={400} required value={form.currentStrengths} onChange={(event) => setForm({ ...form, currentStrengths: event.target.value })} placeholder="Describe your existing strengths or useful experience" />
+                </Field>
+              </div>
+              <div className="md:col-span-2">
+                <Field label="What is hardest for you today?" hint="Examples: fear of making mistakes, limited vocabulary, shyness, lack of practice, safety concerns, or difficulty understanding replies.">
+                  <textarea className={textareaClass} rows={3} maxLength={500} required value={form.biggestChallenges} onChange={(event) => setForm({ ...form, biggestChallenges: event.target.value })} placeholder="Describe the main barrier or barriers" />
+                </Field>
+              </div>
+              <Field label="How do you learn best?">
+                <select className={selectClass} value={form.practicePreference} onChange={(event) => setForm({ ...form, practicePreference: event.target.value })}>
+                  <option value="mixed">A mix of lessons and practice</option>
+                  <option value="video">Videos and demonstrations</option>
+                  <option value="reading">Reading and written exercises</option>
+                  <option value="role_play">Role-play and conversation practice</option>
+                  <option value="projects">Projects and real-life tasks</option>
+                  <option value="mentor">Mentor or guided feedback</option>
+                </select>
+              </Field>
+              <Field label="Who can support your practice?" hint="Example: my spouse can role-play with me, my manager can give feedback, or I will practise alone.">
+                <Input required maxLength={300} value={form.supportEnvironment} onChange={(event) => setForm({ ...form, supportEnvironment: event.target.value })} placeholder="Family, friends, teacher, manager, mentor, or solo practice" />
+              </Field>
+              <div className="md:col-span-2">
+                <Field label="Time, device, internet, budget, or other limits" hint="Example: I have a smartphone, limited internet, INR 1,000 budget, and can practise only after 8 PM.">
+                  <textarea className={textareaClass} rows={2} maxLength={500} required value={form.constraints} onChange={(event) => setForm({ ...form, constraints: event.target.value })} placeholder="Describe anything that should shape the roadmap" />
+                </Field>
+              </div>
+              <div className="md:col-span-2">
+                <Field label="How will you know the roadmap worked?" hint="Examples: complete 10 customer conversations, record a five-minute English conversation, travel alone using a checklist, or improve sales conversion from 18% to 25%.">
+                  <textarea className={textareaClass} rows={3} maxLength={500} required value={form.successEvidence} onChange={(event) => setForm({ ...form, successEvidence: event.target.value })} placeholder="Describe a measurable result and evidence you can show" />
+                </Field>
+              </div>
+              {form.goalCategory === "sales" && <div className="md:col-span-2">
+                <Field label="Sales context" hint="Include shop type, customer languages, products, common objections, current conversion, and target conversion if known.">
+                  <textarea className={textareaClass} rows={3} maxLength={600} value={form.salesContext} onChange={(event) => setForm({ ...form, salesContext: event.target.value })} placeholder="Example: Mobile accessories shop; customers speak Hindi and English; 40 customers daily; current conversion 18%; target 25%" />
+                </Field>
+              </div>}
             </div>
             <label className="flex items-start gap-3 text-sm font-bold">
               <input className="mt-1" type="checkbox" required checked={form.consent} onChange={(event) => setForm({ ...form, consent: event.target.checked })} />
-              <span>I agree to send my education, current status, and desired role to the configured AI provider to generate this roadmap. My name and gender are not sent to the provider. This request is not saved as a learner profile.</span>
+              <span>I agree to send my goal, background, practice capacity, and constraints to the configured AI provider to generate this roadmap. My name and gender are not sent to the provider.</span>
             </label>
             <Button type="submit" disabled={busy || !form.consent}>{busy ? "Building roadmap…" : "Generate roadmap"}</Button>
           </form>
@@ -315,6 +406,8 @@ export default function RoadmapBuilder() {
                   </div>
                 </div>
                 <p>{milestone.outcome}</p>
+                {milestone.timeframe && <p className="text-sm font-bold text-muted-foreground">Phase: {milestone.timeframe}</p>}
+                {milestone.reviewCheckpoint && <p className="border-l-4 border-primary pl-3 text-sm"><span className="font-black">Review checkpoint:</span> {milestone.reviewCheckpoint}</p>}
                 <div>
                   <h3 className="font-black">Skills to practise</h3>
                   <ul className="list-disc pl-5">{milestone.competencies.map((skill) => <li key={skill}>{skill}</li>)}</ul>
@@ -333,7 +426,7 @@ export default function RoadmapBuilder() {
                         <Field label="Evidence to submit"><textarea className={textareaClass} rows={2} value={activity.evidence} onChange={(event) => updateActivity(milestone.id, activity.id, { evidence: event.target.value })} /></Field>
                         <p className="text-sm"><strong>Pass criteria (fixed):</strong> {activity.passCriteria} · {activity.passThreshold}/100</p>
                       </> : <>
-                        <h3 className="font-black">{activity.title} <span className="text-xs uppercase text-muted-foreground">· {activity.tool.replaceAll("_", " ")}</span></h3>
+                        <h3 className="font-black">{activity.title} <span className="text-xs uppercase text-muted-foreground">· {activity.tool.replaceAll("_", " ")}{activity.estimatedMinutes ? ` · ${activity.estimatedMinutes} minutes` : ""}{activity.practiceType ? ` · ${activity.practiceType.replaceAll("_", " ")}` : ""}</span></h3>
                         <p>{activity.objective}</p>
                         <ol className="list-decimal pl-5">{activity.instructions.map((instruction, instructionIndex) => <li key={`${activity.id}-${instructionIndex}`}>{instruction}</li>)}</ol>
                         <p><strong>Evidence:</strong> {activity.evidence}</p>
