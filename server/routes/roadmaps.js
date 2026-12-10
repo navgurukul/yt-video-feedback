@@ -112,7 +112,7 @@ const SYSTEM_PROMPT = `You are a practical transformation roadmap planner for ca
 
 Design a realistic, progressive plan from the learner's current ability to their stated outcome by the target date. Use the learner's weekly hours, constraints, learning preferences, support environment, and target situations. Prioritize the largest capability gaps, but begin with small achievable wins that build confidence.
 
-Keep milestones ordered by prerequisites and divide the plan into meaningful phases. Each milestone must contain several small activities that can fit within the learner's available time. Activities may use only enabled tools. Include real-world practice, role-play, reflection, and evidence collection where appropriate. For communication, travel, sales, and school goals, create task-specific scripts or prompts without assuming that a script will replace judgement or safety awareness.
+Keep milestones ordered by prerequisites and divide the plan into meaningful phases. Each milestone must contain several small activities that can fit within the learner's available time. Activities may use only enabled tools. The tool field is an enabled platform tool identifier; the separate practiceType field must be one of lesson, role_play, real_world, reflection, or assessment. Never place a tool identifier in practiceType. Include real-world practice, role-play, reflection, and evidence collection where appropriate. For communication, travel, sales, and school goals, create task-specific scripts or prompts without assuming that a script will replace judgement or safety awareness.
 
 For every activity, provide concrete instructions, an estimated effort, evidence to submit, observable pass criteria, and a 0-100 practice threshold. Define a minimum success outcome and a stretch outcome. Mark a milestone required unless it is genuinely optional; required outcomes must not be bypassed. Include a review checkpoint after each milestone and explain when the learner should reduce, repeat, or advance an activity based on their evidence.
 
@@ -282,9 +282,9 @@ export function registerRoadmapRoutes(app) {
           timeframe: 'weekly or fortnightly phase', reviewCheckpoint: 'specific evidence-based review rule',
           competencies: ['string'],
           activities: [{
-            id: 'string', title: 'string', tool: 'enabled tool id', objective: 'string',
+            id: 'string', title: 'string', tool: 'one enabled tool id only', objective: 'string',
             instructions: ['string'], evidence: 'string', passCriteria: 'string', passThreshold: '0-100 number',
-            estimatedMinutes: 'integer', practiceType: 'lesson | role_play | real_world | reflection | assessment',
+            estimatedMinutes: 'integer', practiceType: 'one of lesson | role_play | real_world | reflection | assessment; never a tool id',
           }],
         }],
       },
@@ -292,7 +292,16 @@ export function registerRoadmapRoutes(app) {
 
     let generated;
     try {
-      generated = Roadmap.parse(await generateRoadmapJson({ systemPrompt: SYSTEM_PROMPT, userPrompt }));
+      const providerRoadmap = await generateRoadmapJson({ systemPrompt: SYSTEM_PROMPT, userPrompt });
+      if (providerRoadmap && typeof providerRoadmap === 'object' && Array.isArray(providerRoadmap.milestones)) {
+        for (const milestone of providerRoadmap.milestones) {
+          if (!Array.isArray(milestone.activities)) continue;
+          for (const activity of milestone.activities) {
+            if (activity.practiceType === 'self_practice') activity.practiceType = 'real_world';
+          }
+        }
+      }
+      generated = Roadmap.parse(providerRoadmap);
     } catch (error) {
       if (error instanceof z.ZodError) {
         throw new HttpError(502, 'Roadmap provider returned a roadmap in an unsupported format',
