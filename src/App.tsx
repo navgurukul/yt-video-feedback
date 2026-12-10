@@ -68,7 +68,7 @@ const App = () => {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
+      <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <ApiKeyContext.Provider value={{ apiKey, setApiKey: handleSetApiKey }}>
           <Routes>
             <Route path="/roadmap" element={<RoadmapBuilder />} />

@@ -3,7 +3,7 @@ import https from 'node:https';
 import { getPlatformIntegration, resolvePublicHttpsTarget } from './platform-integrations.js';
 
 const DEFAULT_MODEL = 'deepseek-chat';
-const REQUEST_TIMEOUT_MS = 45_000;
+const REQUEST_TIMEOUT_MS = 90_000;
 
 /** Calls the configured DeepSeek-compatible Chat Completions endpoint server-side. */
 export async function generateRoadmapJson({ systemPrompt, userPrompt }) {
@@ -38,7 +38,7 @@ export async function generateRoadmapJson({ systemPrompt, userPrompt }) {
       body: JSON.stringify({
         model: integration.modelName || DEFAULT_MODEL,
         temperature: 0.2,
-        max_tokens: 6000,
+        max_tokens: 32000,
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: systemPrompt },

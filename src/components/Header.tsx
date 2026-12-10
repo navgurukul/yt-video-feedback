@@ -154,7 +154,7 @@ export const Header = () => {
                 Analyzer
               </Link>
               <Link to="/roadmap" className="font-bold hover:text-primary hover:scale-105 transition-all">
-                Career roadmap
+                My Goal Achiever
               </Link>
               <Link to="/history" className="font-bold hover:text-primary hover:scale-105 transition-all">
                 History
@@ -261,7 +261,7 @@ export const Header = () => {
                 Analyzer
               </Link>
               <Link to="/roadmap" className="font-bold hover:text-primary py-2 px-3 hover:bg-muted rounded transition-all" onClick={() => setIsMobileMenuOpen(false)}>
-                Career roadmap
+                My Goal Achiever
               </Link>
               <Link 
                 to="/history" 

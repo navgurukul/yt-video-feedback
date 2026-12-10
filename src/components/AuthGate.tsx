@@ -119,7 +119,7 @@ const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
           <div className="flex gap-4 justify-center">
             <Button variant="outline" onClick={startGoogle}>Sign in with Google</Button>
           </div>
-          <Link className="mt-4 inline-block font-bold underline" to="/roadmap">Explore the learning-to-work roadmap</Link>
+          <Link className="mt-4 inline-block font-bold underline" to="/roadmap">Explore My Goal Achiever</Link>
         </div>
       </div>
     );

@@ -21,6 +21,15 @@ interface RoadmapActivity {
   practiceType?: "lesson" | "role_play" | "real_world" | "reflection" | "assessment";
 }
 
+interface WeeklyPlanEntry {
+  week: number;
+  phase: string;
+  focus: string;
+  estimatedMinutes: number;
+  evidence: string;
+  checkpoint: string;
+}
+
 interface RoadmapMilestone {
   id: string;
   title: string;
@@ -35,6 +44,11 @@ interface RoadmapMilestone {
 interface GeneratedRoadmap {
   targetRole: string;
   summary: string;
+  minimumSuccessOutcome?: string;
+  stretchOutcome?: string;
+  fallbackPlan?: string;
+  safetyAndConstraintsNote?: string;
+  weeklyPlan?: WeeklyPlanEntry[];
   milestones: RoadmapMilestone[];
 }
 
@@ -48,8 +62,16 @@ const initialForm = {
   name: "", age: "12", gender: "", education: "", currentStatus: "student",
   goalCategory: "career", specificGoal: "", targetSituations: "", targetDate: "",
   currentAbility: "beginner", currentStrengths: "", biggestChallenges: "",
-  weeklyHours: "5", practicePreference: "mixed", supportEnvironment: "",
+  dailyHours: "1", practicePreference: "mixed", supportEnvironment: "",
   constraints: "", successEvidence: "", salesContext: "", consent: false,
+};
+
+const developmentForm = {
+  name: "Aadiraj", age: "14", gender: "Male", education: "Aadiraj is studying in 7th standard of CBSC school in Maharashtra India", currentStatus: "student",
+  goalCategory: "career", specificGoal: "I want to be enrolled to IIT Bombay Computer Science graduate in 2031", targetSituations: "In studying, at school, while attempting exams", targetDate: "2031-10-03",
+  currentAbility: "beginner", currentStrengths: "I am good at maths, chess, and I can solve more than 18 types of Rubik's cubes", biggestChallenges: "Public speaking, English writing and speaking skills, and shyness at school",
+  dailyHours: "5", practicePreference: "mixed", supportEnvironment: "Parents",
+  constraints: "I have my parents' smartphone and laptop", successEvidence: "Improved communication skills, improved explanation skills, improved public speaking, and good academic marks", salesContext: "", consent: false,
 };
 
 async function requestJson<T>(path: string, method = "GET", body?: unknown): Promise<T> {
@@ -70,7 +92,7 @@ export default function RoadmapBuilder() {
   const location = useLocation();
   const routeEvaluationRef = (location.state as { evaluationRef?: EvaluationReference } | null)?.evaluationRef;
   const routeTrustedReceipts = (location.state as { trustedEvaluationReceiptIds?: string[] } | null)?.trustedEvaluationReceiptIds ?? [];
-  const [form, setForm] = useState(initialForm);
+  const [form, setForm] = useState(import.meta.env.DEV ? developmentForm : initialForm);
   const [roadmap, setRoadmap] = useState<GeneratedRoadmap | null>(null);
   const [roadmapId, setRoadmapId] = useState("");
   const [savedRoadmaps, setSavedRoadmaps] = useState<SavedRoadmap[]>([]);
@@ -121,7 +143,7 @@ export default function RoadmapBuilder() {
           goalCategory: form.goalCategory, specificGoal: form.specificGoal.trim(),
           targetSituations: form.targetSituations.trim(), targetDate: form.targetDate,
           currentAbility: form.currentAbility, currentStrengths: form.currentStrengths.trim(),
-          biggestChallenges: form.biggestChallenges.trim(), weeklyHours: Number(form.weeklyHours),
+          biggestChallenges: form.biggestChallenges.trim(), weeklyHours: Number(form.dailyHours) * 7,
           practicePreference: form.practicePreference, supportEnvironment: form.supportEnvironment.trim(),
           constraints: form.constraints.trim(), successEvidence: form.successEvidence.trim(),
           salesContext: form.salesContext.trim(), consentToAIProcessing: form.consent,
@@ -251,9 +273,9 @@ export default function RoadmapBuilder() {
       <Header />
       <main className="container mx-auto w-full max-w-5xl px-4 py-8 flex-1 space-y-6">
         <div>
-          <h1 className="text-4xl font-black uppercase">Learning-to-work roadmap</h1>
-          <p className="mt-2 font-bold text-muted-foreground">Describe your current situation and your goal to get a first practice roadmap.</p>
-          <p className="mt-1 text-sm text-muted-foreground">Sign in with Google to generate and save roadmaps. No institution membership is required for this learner flow.</p>
+          <h1 className="text-4xl font-black uppercase">My Goal Achiever</h1>
+          <p className="mt-2 text-lg font-bold text-muted-foreground">Your companion for turning goals into measurable progress</p>
+          <p className="mt-1 text-sm text-muted-foreground">Describe your current situation and your goal to get a first practice roadmap.</p>
         </div>
         <Notice kind="error">{error}</Notice>
         {savedRoadmaps.length > 0 && (
@@ -315,11 +337,11 @@ export default function RoadmapBuilder() {
                   <textarea className={textareaClass} rows={3} maxLength={500} required value={form.specificGoal} onChange={(event) => setForm({ ...form, specificGoal: event.target.value })} placeholder="Describe the result you want in one or two sentences" />
                 </Field>
               </div>
-              <div className="md:col-span-2">
+              {!["career", "other"].includes(form.goalCategory) && <div className="md:col-span-2">
                 <Field label="Where will you use this skill?" hint="Examples: shop counters, parent-teacher meetings, airports, hotels, taxis, phone calls, interviews, or online meetings.">
                   <textarea className={textareaClass} rows={2} maxLength={400} required value={form.targetSituations} onChange={(event) => setForm({ ...form, targetSituations: event.target.value })} placeholder="List the real situations where you want to perform better" />
                 </Field>
-              </div>
+              </div>}
               <Field label="Your current ability">
                 <select className={selectClass} value={form.currentAbility} onChange={(event) => setForm({ ...form, currentAbility: event.target.value })}>
                   <option value="beginner">Beginner: I need step-by-step guidance</option>
@@ -328,8 +350,8 @@ export default function RoadmapBuilder() {
                   <option value="advanced">Advanced: I want specialised improvement</option>
                 </select>
               </Field>
-              <Field label="Hours you can practise each week" hint="Be realistic. A consistent 3 hours is better than an impossible 20 hours.">
-                <Input required type="number" min={1} max={60} value={form.weeklyHours} onChange={(event) => setForm({ ...form, weeklyHours: event.target.value })} />
+              <Field label="Hours you can practise each day" hint="Enter the amount you can realistically practise every day. The roadmap calculates the weekly capacity automatically.">
+                <Input required type="number" min={0.5} max={16} step={0.5} value={form.dailyHours} onChange={(event) => setForm({ ...form, dailyHours: event.target.value })} />
               </Field>
               <div className="md:col-span-2">
                 <Field label="What can you already do well?" hint="Example: I can understand simple English and explain a product's price, but I struggle when customers ask detailed questions.">
@@ -355,8 +377,8 @@ export default function RoadmapBuilder() {
                 <Input required maxLength={300} value={form.supportEnvironment} onChange={(event) => setForm({ ...form, supportEnvironment: event.target.value })} placeholder="Family, friends, teacher, manager, mentor, or solo practice" />
               </Field>
               <div className="md:col-span-2">
-                <Field label="Time, device, internet, budget, or other limits" hint="Example: I have a smartphone, limited internet, INR 1,000 budget, and can practise only after 8 PM.">
-                  <textarea className={textareaClass} rows={2} maxLength={500} required value={form.constraints} onChange={(event) => setForm({ ...form, constraints: event.target.value })} placeholder="Describe anything that should shape the roadmap" />
+                <Field label="Time, device, internet, budget, or other limits (optional)" hint="Add these only when they may change the plan. Example: limited internet, a small budget, or access to only a smartphone.">
+                  <textarea className={textareaClass} rows={2} maxLength={500} value={form.constraints} onChange={(event) => setForm({ ...form, constraints: event.target.value })} placeholder="Leave blank if there are no material limits" />
                 </Field>
               </div>
               <div className="md:col-span-2">
@@ -390,9 +412,24 @@ export default function RoadmapBuilder() {
                 </div>
               </div>
               <p>{displayedRoadmap.summary}</p>
+              {displayedRoadmap.minimumSuccessOutcome && <p><strong>Minimum success:</strong> {displayedRoadmap.minimumSuccessOutcome}</p>}
+              {displayedRoadmap.stretchOutcome && <p><strong>Stretch outcome:</strong> {displayedRoadmap.stretchOutcome}</p>}
+              {displayedRoadmap.fallbackPlan && <p><strong>Fallback plan:</strong> {displayedRoadmap.fallbackPlan}</p>}
+              {displayedRoadmap.safetyAndConstraintsNote && <p><strong>Safety and constraints:</strong> {displayedRoadmap.safetyAndConstraintsNote}</p>}
               <p className="text-sm font-bold text-muted-foreground">{disclaimer}</p>
               {!editing && roadmapId && <p className={`font-black ${practiceReady ? "text-green-700" : "text-amber-700"}`}>{practiceReady ? "Practice-ready for the defined milestones." : "Not yet practice-ready: required milestones need passing evidence reviews."}</p>}
             </Card>
+            {displayedRoadmap.weeklyPlan && <Card className="p-6 space-y-3">
+              <SectionTitle>Week-by-week plan</SectionTitle>
+              <p className="text-sm text-muted-foreground">{displayedRoadmap.weeklyPlan.length} measurable weeks from the current ability to the target outcome.</p>
+              <div className="max-h-[32rem] overflow-y-auto border-2 border-foreground">
+                {displayedRoadmap.weeklyPlan.map((week) => <div key={week.week} className="grid gap-2 border-b-2 border-foreground p-3 last:border-b-0 md:grid-cols-[5rem_9rem_1fr]">
+                  <span className="font-black">Week {week.week}</span>
+                  <span className="text-xs font-bold uppercase text-muted-foreground">{week.phase} · {week.estimatedMinutes} min</span>
+                  <div><p className="font-bold">{week.focus}</p><p className="text-sm"><strong>Evidence:</strong> {week.evidence}</p><p className="text-sm"><strong>Checkpoint:</strong> {week.checkpoint}</p></div>
+                </div>)}
+              </div>
+            </Card>}
             {displayedRoadmap.milestones.map((milestone, index) => (
               <Card key={milestone.id} className="p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -420,13 +457,13 @@ export default function RoadmapBuilder() {
                     <div key={activity.id} className="border-l-4 border-primary pl-4 space-y-2">
                       {editing ? <>
                         <div className="flex items-center justify-between gap-2"><Input value={activity.title} onChange={(event) => updateActivity(milestone.id, activity.id, { title: event.target.value })} /><div className="flex gap-1"><Button size="sm" variant="outline" disabled={activityIndex === 0} onClick={() => moveActivity(milestone.id, activityIndex, -1)}>↑</Button><Button size="sm" variant="outline" disabled={activityIndex === milestone.activities.length - 1} onClick={() => moveActivity(milestone.id, activityIndex, 1)}>↓</Button></div></div>
-                        <p className="text-xs uppercase text-muted-foreground">{activity.tool.replaceAll("_", " ")}</p>
+                        <p className="text-xs uppercase text-muted-foreground">{activity.tool.replace(/_/g, " ")}</p>
                         <Field label="Objective"><textarea className={textareaClass} rows={2} value={activity.objective} onChange={(event) => updateActivity(milestone.id, activity.id, { objective: event.target.value })} /></Field>
                         <Field label="Instructions (one per line)"><textarea className={textareaClass} rows={4} value={activity.instructions.join("\n")} onChange={(event) => updateActivity(milestone.id, activity.id, { instructions: event.target.value.split("\n").slice(0, 10) })} /></Field>
                         <Field label="Evidence to submit"><textarea className={textareaClass} rows={2} value={activity.evidence} onChange={(event) => updateActivity(milestone.id, activity.id, { evidence: event.target.value })} /></Field>
                         <p className="text-sm"><strong>Pass criteria (fixed):</strong> {activity.passCriteria} · {activity.passThreshold}/100</p>
                       </> : <>
-                        <h3 className="font-black">{activity.title} <span className="text-xs uppercase text-muted-foreground">· {activity.tool.replaceAll("_", " ")}{activity.estimatedMinutes ? ` · ${activity.estimatedMinutes} minutes` : ""}{activity.practiceType ? ` · ${activity.practiceType.replaceAll("_", " ")}` : ""}</span></h3>
+                        <h3 className="font-black">{activity.title} <span className="text-xs uppercase text-muted-foreground">· {activity.tool.replace(/_/g, " ")}{activity.estimatedMinutes ? ` · ${activity.estimatedMinutes} minutes` : ""}{activity.practiceType ? ` · ${activity.practiceType.replace(/_/g, " ")}` : ""}</span></h3>
                         <p>{activity.objective}</p>
                         <ol className="list-decimal pl-5">{activity.instructions.map((instruction, instructionIndex) => <li key={`${activity.id}-${instructionIndex}`}>{instruction}</li>)}</ol>
                         <p><strong>Evidence:</strong> {activity.evidence}</p>
@@ -451,7 +488,7 @@ export default function RoadmapBuilder() {
                             <p className="text-xs text-muted-foreground">Submissions remain pending review; this form does not assign a score or pass a milestone.</p>
                           </div>
                         )}
-                        {activityAttempts.length > 0 && <ul className="space-y-1 text-sm">{activityAttempts.map((attempt) => <li key={attempt.id}>Attempt {attempt.attempt_number}: {attempt.status.replaceAll("_", " ")}{attempt.score !== null ? ` · ${attempt.score}/100` : ""}{attempt.evaluationReference ? ` · linked ${attempt.evaluationReference.type} evaluation #${attempt.evaluationReference.id}` : ""} · {new Date(attempt.created_at).toLocaleString()}{attempt.assessor_feedback ? ` — ${attempt.assessor_feedback}` : ""}</li>)}</ul>}
+                        {activityAttempts.length > 0 && <ul className="space-y-1 text-sm">{activityAttempts.map((attempt) => <li key={attempt.id}>Attempt {attempt.attempt_number}: {attempt.status.replace(/_/g, " ")}{attempt.score !== null ? ` · ${attempt.score}/100` : ""}{attempt.evaluationReference ? ` · linked ${attempt.evaluationReference.type} evaluation #${attempt.evaluationReference.id}` : ""} · {new Date(attempt.created_at).toLocaleString()}{attempt.assessor_feedback ? ` — ${attempt.assessor_feedback}` : ""}</li>)}</ul>}
                       </>}
                     </div>
                   );
