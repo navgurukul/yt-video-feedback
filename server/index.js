@@ -14,6 +14,7 @@ import { tagEvaluation } from './lib/tenant.js';
 import { registerEvaluationRoutes } from './routes/evaluations.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerSuperRoutes } from './routes/super.js';
+import { registerRoadmapRoutes } from './routes/roadmaps.js';
 import { registerFailedRequestRoutes, ensureFailedRequestsTable } from './routes/failedRequests.js';
 import { GEMINI_MODELS, resolveGeminiKey } from './lib/gemini.js';
 import { resolveEvaluationRequest, EvaluateRequestError } from './lib/evaluation-request.js';
@@ -274,12 +275,34 @@ ${customPrompt}
         http_status: 200
       };
 
+      let trustedEvaluationReceiptId = null;
+      if (evaluationConfig && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        try {
+          await pgPool.query(
+            `DELETE FROM verified_evaluation_receipts WHERE expires_at < NOW() AND attached_at IS NULL`,
+          );
+          const receipt = await pgPool.query(
+            `INSERT INTO verified_evaluation_receipts
+               (user_id, institution_id, evaluation_kind, video_assignment_id, video_url, result, model_name, config_snapshot)
+             VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8::jsonb)
+             RETURNING id`,
+            [req.user.id, req.tenant.institutionId, evaluationConfig.evaluationKind,
+              evaluationConfig.videoAssignmentId, videoUrl, JSON.stringify(parsed), model,
+              JSON.stringify(evaluationConfig)],
+          );
+          trustedEvaluationReceiptId = receipt.rows[0]?.id ?? null;
+        } catch (receiptError) {
+          console.error('[evaluation receipt] Could not persist verified result receipt:', receiptError.message);
+        }
+      }
+
       return res.json({ 
         raw: fullResponse, 
         text: fullResponse, 
         parsed,
         metrics,
         evaluation_config: evaluationConfig,
+        trusted_evaluation_receipt_id: trustedEvaluationReceiptId,
         error: null
       });
     } catch (error) {
@@ -1201,6 +1224,7 @@ registerEvaluationRoutes(app);
 // Config (/api/config), institution admin (/api/admin/*) and super admin (/api/super/*)
 registerAdminRoutes(app);
 registerSuperRoutes(app);
+registerRoadmapRoutes(app);
 
 // Failed-request recovery (save failed evaluations, retry later), scoped to the signed-in user
 ensureFailedRequestsTable();

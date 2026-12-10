@@ -36,11 +36,9 @@ export const Header = () => {
   const isSuper = !!me?.isSuperAdmin;
 
   useEffect(() => {
-    console.log("Header: useEffect mount - checking user");
     checkUser();
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-      console.log("Header: onAuthStateChange event:", event, "session:", session);
       setUser(session?.user ?? null);
     });
 
@@ -52,9 +50,7 @@ export const Header = () => {
    * @async
    */
   const checkUser = async () => {
-    console.log("Header: checkUser - getting current user from Supabase");
     const { data: { user } } = await supabase.auth.getUser();
-    console.log("Header: checkUser result user:", user);
     setUser(user);
   };
 
@@ -73,24 +69,9 @@ export const Header = () => {
 
   const handleGoogleSignIn = async () => {
     try {
-      console.log("Header: handleGoogleSignIn - starting Google OAuth");
-      // write a debug marker to localStorage so we can inspect after redirect
-      try {
-        const marker = { step: 'start-signin', ts: Date.now(), href: window.location.href };
-        localStorage.setItem('supabase_auth_debug', JSON.stringify([marker]));
-        console.log('Header: wrote debug marker to localStorage', marker);
-      } catch (err) { console.warn('Header: failed to write debug marker', err); }
-
       setLoading(true);
-      const res = await supabase.auth.signInWithOAuth({ provider: "google", options: { redirectTo: window.location.href } });
-      console.log("Header: handleGoogleSignIn - supabase.auth.signInWithOAuth returned:", res);
-      try {
-        const prev = JSON.parse(localStorage.getItem('supabase_auth_debug') || '[]');
-        prev.push({ step: 'after-signin-call', ts: Date.now(), res });
-        localStorage.setItem('supabase_auth_debug', JSON.stringify(prev));
-      } catch (err) { console.warn('Header: failed to append debug marker', err); }
+      await supabase.auth.signInWithOAuth({ provider: "google", options: { redirectTo: window.location.href } });
     } catch (error: any) {
-      console.error("Header: handleGoogleSignIn error:", error);
       toast({ title: "Error", description: error?.message || "Google sign-in failed", variant: "destructive" });
     } finally {
       setLoading(false);
@@ -172,6 +153,9 @@ export const Header = () => {
               <Link to="/video-analyzer" className="font-bold hover:text-primary hover:scale-105 transition-all">
                 Analyzer
               </Link>
+              <Link to="/roadmap" className="font-bold hover:text-primary hover:scale-105 transition-all">
+                Career roadmap
+              </Link>
               <Link to="/history" className="font-bold hover:text-primary hover:scale-105 transition-all">
                 History
               </Link>
@@ -185,6 +169,7 @@ export const Header = () => {
                   Manual Eval
                 </Link>
               )}
+              {canSeeAll && <Link to="/roadmap-review" className="font-bold hover:text-primary hover:scale-105 transition-all">Roadmap reviews</Link>}
               {canAdmin && (
                 <Link to="/admin" className="font-bold hover:text-primary hover:scale-105 transition-all">
                   Admin
@@ -275,6 +260,9 @@ export const Header = () => {
               >
                 Analyzer
               </Link>
+              <Link to="/roadmap" className="font-bold hover:text-primary py-2 px-3 hover:bg-muted rounded transition-all" onClick={() => setIsMobileMenuOpen(false)}>
+                Career roadmap
+              </Link>
               <Link 
                 to="/history" 
                 className="font-bold hover:text-primary py-2 px-3 hover:bg-muted rounded transition-all"
@@ -296,6 +284,7 @@ export const Header = () => {
                   Manual Evaluation
                 </Link>
               )}
+              {canSeeAll && <Link to="/roadmap-review" className="font-bold hover:text-primary py-2 px-3 hover:bg-muted rounded transition-all" onClick={() => setIsMobileMenuOpen(false)}>Roadmap reviews</Link>}
               {canAdmin && (
                 <Link to="/admin" className="font-bold hover:text-primary py-2 px-3 hover:bg-muted rounded transition-all" onClick={() => setIsMobileMenuOpen(false)}>
                   Admin

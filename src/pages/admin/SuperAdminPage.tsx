@@ -48,6 +48,125 @@ const ACTION_TOOLTIPS: Record<"canAdd" | "canEdit" | "canDelete", string> = {
   canDelete: "Allow the institution admin to deactivate or remove items.",
 };
 
+interface PlatformIntegration {
+  key: string;
+  name: string;
+  description: string;
+  baseUrl: string;
+  enabled: boolean;
+  authType: "bearer" | "api_key_header" | "none";
+  authHeaderName: string;
+  modelName: string | null;
+  hasSecret: boolean;
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+
+interface IntegrationTestResult { reachable: boolean; authenticated: boolean | null; statusCode: number | null; message: string }
+
+function IntegrationCard({
+  integration,
+  busy,
+  save,
+}: {
+  integration: PlatformIntegration;
+  busy: boolean;
+  save: (key: string, body: Record<string, unknown>) => Promise<void>;
+}) {
+  const [baseUrl, setBaseUrl] = useState(integration.baseUrl);
+  const [enabled, setEnabled] = useState(integration.enabled);
+  const [authType, setAuthType] = useState<PlatformIntegration["authType"]>(integration.authType);
+  const [authHeaderName, setAuthHeaderName] = useState(integration.authHeaderName);
+  const [modelName, setModelName] = useState(integration.modelName ?? "");
+  const [secret, setSecret] = useState("");
+  const [removeSecret, setRemoveSecret] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<IntegrationTestResult | null>(null);
+  const [testError, setTestError] = useState("");
+
+  const testConnection = async () => {
+    setTesting(true); setTestError(""); setTestResult(null);
+    try {
+      setTestResult(await api<IntegrationTestResult>(`/api/super/integrations/${integration.key}/test`, "POST", {}));
+    } catch (cause) { setTestError(errorText(cause)); }
+    finally { setTesting(false); }
+  };
+
+  return (
+    <Card className="p-5 space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-lg font-black">{integration.name}</h3>
+          <p className="text-sm text-muted-foreground">{integration.description}</p>
+        </div>
+        <label className="inline-flex items-center gap-2 font-bold">
+          <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
+          Enabled
+        </label>
+      </div>
+      <div className="grid gap-4 md:grid-cols-2">
+        <Field label="API base URL" hint="Use HTTPS. Do not include credentials, query parameters, or API keys in the URL.">
+          <Input type="url" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" />
+        </Field>
+        <Field label="Authentication">
+          <select className={selectClass} value={authType} onChange={(event) => setAuthType(event.target.value as PlatformIntegration["authType"])}>
+            <option value="bearer">Bearer token</option>
+            <option value="api_key_header">API key in header</option>
+            <option value="none">No authentication</option>
+          </select>
+        </Field>
+        {authType === "api_key_header" && (
+          <Field label="Credential header name" hint="For example: x-api-key">
+            <Input value={authHeaderName} onChange={(event) => setAuthHeaderName(event.target.value)} placeholder="x-api-key" />
+          </Field>
+        )}
+        {integration.key === "deepseek" && (
+          <Field label="Model name" hint="Provider model identifier. Defaults to deepseek-chat if blank.">
+            <Input value={modelName} onChange={(event) => setModelName(event.target.value)} placeholder="deepseek-chat" />
+          </Field>
+        )}
+        {authType !== "none" && (
+          <Field label={integration.hasSecret ? "Replace API credential (optional)" : "API credential"} hint={integration.hasSecret ? "A credential is saved. Leave blank to keep it; it cannot be viewed again." : "Stored encrypted; never returned by the API."}>
+            <Input type="password" autoComplete="new-password" value={secret} onChange={(event) => { setSecret(event.target.value); setRemoveSecret(false); }} placeholder={integration.hasSecret ? "Saved credential is masked" : "Enter credential"} />
+            {integration.hasSecret && (
+              <label className="mt-2 inline-flex items-center gap-2 text-sm font-bold">
+                <input type="checkbox" checked={removeSecret} onChange={(event) => { setRemoveSecret(event.target.checked); setSecret(""); }} />
+                Remove saved credential
+              </label>
+            )}
+          </Field>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs text-muted-foreground">
+          {integration.updatedAt ? `Updated by ${integration.updatedBy ?? "Superadmin"} · ${new Date(integration.updatedAt).toLocaleString()}` : "Not configured"}
+          {integration.hasSecret && !removeSecret ? " · credential saved" : ""}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" disabled={busy || testing || !integration.updatedAt} onClick={() => void testConnection()}>
+            {testing ? "Testing…" : "Test saved connection"}
+          </Button>
+          <Button disabled={busy || !baseUrl.trim() || (enabled && authType !== "none" && !integration.hasSecret && !secret.trim()) || (removeSecret && enabled && authType !== "none")} onClick={() => {
+            setTestResult(null); setTestError("");
+            return save(integration.key, {
+              baseUrl: baseUrl.trim(), enabled, authType, authHeaderName: authHeaderName.trim() || "Authorization",
+              ...(integration.key === "deepseek" ? { modelName: modelName.trim() } : {}),
+              ...(secret.trim() ? { secret: secret.trim() } : {}), ...(removeSecret ? { removeSecret: true } : {}),
+            });
+          }}>
+            {busy ? "Saving…" : "Save integration"}
+          </Button>
+        </div>
+      </div>
+      {testResult && <p role="status" className={`text-sm font-bold ${testResult.reachable && testResult.authenticated !== false ? "text-green-700" : "text-amber-700"}`}>
+        {testResult.message}{testResult.statusCode ? ` (HTTP ${testResult.statusCode})` : ""}
+      </p>}
+      {testError && <p role="alert" className="text-sm font-bold text-destructive">{testError}</p>}
+      {!integration.updatedAt && <p className="text-xs text-muted-foreground">Save settings before running the connection test. The test does not send arbitrary URLs or display provider response bodies.</p>}
+    </Card>
+  );
+}
+
 function PermissionRow({ row, busy, save }: {
   row: InstitutionRow;
   busy: boolean;
@@ -131,6 +250,7 @@ export default function SuperAdminPage() {
   const { me, switchInstitution } = useTenant();
   const qc = useQueryClient();
   const list = useQuery({ queryKey: ["super", "institutions"], enabled: !!me?.isSuperAdmin, queryFn: () => api<InstitutionRow[]>("/api/super/institutions") });
+  const integrations = useQuery({ queryKey: ["super", "integrations"], enabled: !!me?.isSuperAdmin, queryFn: () => api<PlatformIntegration[]>("/api/super/integrations") });
 
   const [form, setForm] = useState({ name: "", slug: "", type: "college", domains: "", adminEmail: "", cloneFrom: "" });
   const [slugTouched, setSlugTouched] = useState(false);
@@ -177,6 +297,25 @@ export default function SuperAdminPage() {
         </div>
         <Notice kind="error">{error}</Notice>
         <Notice kind="ok">{notice}</Notice>
+
+        <Card className="p-6 space-y-4">
+          <div>
+            <SectionTitle>Platform integrations</SectionTitle>
+            <p className="text-sm text-muted-foreground font-bold">Shared API endpoints for all institutions. Credentials are encrypted on the server and can only be replaced or removed.</p>
+          </div>
+          {integrations.isLoading && <p>Loading integrations…</p>}
+          {integrations.isError && <Notice kind="error">{errorText(integrations.error)}</Notice>}
+          <div className="grid gap-4">
+            {(integrations.data ?? []).map((integration) => (
+              <IntegrationCard key={`${integration.key}:${integration.updatedAt ?? "new"}`} integration={integration} busy={busy} save={async (key, body) => {
+                await run(async () => {
+                  await api(`/api/super/integrations/${key}`, "PUT", body);
+                  return `${integration.name} settings saved.`;
+                });
+              }} />
+            ))}
+          </div>
+        </Card>
 
         <div className="grid gap-3 sm:grid-cols-4">
           {[["Institutions", rows.length], ["Students", totals.students], ["Evaluations", totals.evaluations], ["AI tokens (30 days)", totals.tokens.toLocaleString()]].map(([l, v]) => (

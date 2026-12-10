@@ -8,7 +8,8 @@
  *    in memory for up to 5 minutes (never past the token's own expiry).
  * 2. Loads the user's memberships. If there are none, auto-joins them as a
  *    student of an active institution whose allowed_email_domains contains
- *    their email domain; otherwise responds 403 NOT_ENROLLED.
+ *    their email domain. Otherwise only /api/roadmaps/* is available in a
+ *    public-learner context; other routes respond 403 NOT_ENROLLED.
  * 3. Sets req.user = { id, email } and req.tenant = { institutionId, role, programId, isSuperAdmin }.
  */
 import crypto from 'crypto';
@@ -125,7 +126,7 @@ async function resolveTenant(memberships, requestedId) {
   };
 }
 
-/** Express middleware: every route registered after it requires a valid login. */
+/** Express middleware: routes require a verified login; only roadmap APIs may use a public-learner tenant. */
 export async function authenticate(req, res, next) {
   if (req.method === 'OPTIONS') return next();
   try {
@@ -140,8 +141,12 @@ export async function authenticate(req, res, next) {
     if (!memberships.length && await autoJoinByDomain(user.email)) {
       memberships = await loadMemberships(user.email);
     }
-    const tenant = memberships.length ? await resolveTenant(memberships, req.headers['x-institution-id']) : null;
-    if (!tenant) {
+    const roadmapOnlyRequest = req.path === '/api/roadmaps' || req.path.startsWith('/api/roadmaps/');
+    const requestedInstitutionId = roadmapOnlyRequest && !memberships.some((membership) => membership.role === 'super_admin')
+      ? undefined
+      : req.headers['x-institution-id'];
+    const tenant = memberships.length ? await resolveTenant(memberships, requestedInstitutionId) : null;
+    if (!tenant && !roadmapOnlyRequest) {
       return res.status(403).json({
         error: "Your institution hasn't been set up on this platform yet. Please contact your admin.",
         code: 'NOT_ENROLLED',
@@ -150,7 +155,7 @@ export async function authenticate(req, res, next) {
 
     req.user = user;
     req.memberships = memberships;
-    req.tenant = tenant;
+    req.tenant = tenant || { institutionId: null, role: 'student', programId: null, isSuperAdmin: false, isPublicLearner: true };
 
     // Legacy clients send the email themselves; the verified identity always wins.
     const legacy = [

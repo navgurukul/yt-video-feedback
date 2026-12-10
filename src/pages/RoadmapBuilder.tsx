@@ -1,0 +1,375 @@
+import { FormEvent, useEffect, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { Header } from "@/components/Header";
+import { Footer } from "@/components/Footer";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { apiFetch } from "@/lib/api";
+import { Field, Notice, SectionTitle, selectClass, textareaClass } from "./admin/ui";
+
+interface RoadmapActivity {
+  id: string;
+  title: string;
+  tool: string;
+  objective: string;
+  instructions: string[];
+  evidence: string;
+  passCriteria: string;
+  passThreshold: number;
+}
+
+interface RoadmapMilestone {
+  id: string;
+  title: string;
+  outcome: string;
+  required: boolean;
+  competencies: string[];
+  activities: RoadmapActivity[];
+}
+
+interface GeneratedRoadmap {
+  targetRole: string;
+  summary: string;
+  milestones: RoadmapMilestone[];
+}
+
+interface SavedRoadmap { id: string; target_role: string; created_at: string; updated_at: string; milestone_count: number; passed_count: number }
+interface MilestoneProgress { milestone_id: string; status: string; skip_reason: string | null }
+interface EvaluationReference { type: "concept" | "project" | "custom"; id: number }
+interface TrustedEvaluationReceipt { id: string; kind: string; result: Record<string, unknown>; config: Record<string, unknown>; model: string | null; videoUrl: string }
+interface ActivityAttempt { id: string; milestone_id: string; activity_id: string; attempt_number: number; status: string; score: number | null; evidence_text: string; evidence_url: string | null; assessor_feedback: string | null; evaluationReference: EvaluationReference | null; trustedEvaluationResults: TrustedEvaluationReceipt[]; created_at: string }
+
+const initialForm = { name: "", age: "18", gender: "", education: "", currentStatus: "student", desiredRole: "", consent: false };
+
+async function requestJson<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  const response = await apiFetch(path, {
+    method,
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const payload = response.status === 204 ? null : await response.json().catch(() => null);
+  if (!response.ok) throw new Error(payload?.error || payload?.message || `Request failed (${response.status})`);
+  return payload as T;
+}
+
+export default function RoadmapBuilder() {
+  const location = useLocation();
+  const routeEvaluationRef = (location.state as { evaluationRef?: EvaluationReference } | null)?.evaluationRef;
+  const routeTrustedReceipts = (location.state as { trustedEvaluationReceiptIds?: string[] } | null)?.trustedEvaluationReceiptIds ?? [];
+  const [form, setForm] = useState(initialForm);
+  const [roadmap, setRoadmap] = useState<GeneratedRoadmap | null>(null);
+  const [roadmapId, setRoadmapId] = useState("");
+  const [savedRoadmaps, setSavedRoadmaps] = useState<SavedRoadmap[]>([]);
+  const [progress, setProgress] = useState<MilestoneProgress[]>([]);
+  const [attempts, setAttempts] = useState<ActivityAttempt[]>([]);
+  const [practiceReady, setPracticeReady] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<GeneratedRoadmap | null>(null);
+  const [evidenceDrafts, setEvidenceDrafts] = useState<Record<string, { evidenceText: string; evidenceUrl: string }>>({});
+  const [evaluationRefType, setEvaluationRefType] = useState<EvaluationReference["type"] | "">(routeEvaluationRef?.type ?? "");
+  const [evaluationRefId, setEvaluationRefId] = useState(routeEvaluationRef?.id ? String(routeEvaluationRef.id) : "");
+  const [trustedReceiptIds, setTrustedReceiptIds] = useState<string[]>(routeTrustedReceipts);
+  const [disclaimer, setDisclaimer] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const refreshSaved = async () => {
+    try { setSavedRoadmaps(await requestJson<SavedRoadmap[]>("/api/roadmaps")); }
+    catch { /* Signed-out visitors can still view the intake; saved items load after sign-in. */ }
+  };
+
+  useEffect(() => { void refreshSaved(); }, []);
+
+  const openRoadmap = async (id: string) => {
+    setBusy(true); setError("");
+    try {
+      const saved = await requestJson<{ id: string; roadmap: GeneratedRoadmap; progress: MilestoneProgress[]; attempts: ActivityAttempt[]; practiceReady: boolean }>(`/api/roadmaps/${id}`);
+      setRoadmapId(saved.id); setRoadmap(saved.roadmap); setProgress(saved.progress); setAttempts(saved.attempts);
+      setPracticeReady(saved.practiceReady);
+      setEditing(false); setDraft(null);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load roadmap"); }
+    finally { setBusy(false); }
+  };
+
+  const refreshProgress = async (id = roadmapId) => {
+    const saved = await requestJson<{ roadmap: GeneratedRoadmap; progress: MilestoneProgress[]; attempts: ActivityAttempt[]; practiceReady: boolean }>(`/api/roadmaps/${id}`);
+    setRoadmap(saved.roadmap); setProgress(saved.progress); setAttempts(saved.attempts);
+    setPracticeReady(saved.practiceReady);
+  };
+
+  const generate = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true); setError(""); setRoadmap(null);
+    try {
+      const payload = await requestJson<{ id: string; roadmap: GeneratedRoadmap; disclaimer: string }>("/api/roadmaps/generate", "POST", {
+          name: form.name.trim(), age: Number(form.age), gender: form.gender,
+          education: form.education.trim(), currentStatus: form.currentStatus,
+          desiredRole: form.desiredRole.trim(), consentToAIProcessing: form.consent,
+      });
+      setRoadmapId(payload.id);
+      setRoadmap(payload.roadmap as GeneratedRoadmap);
+      setPracticeReady(false);
+      setDisclaimer(payload.disclaimer || "Practice guidance only; not a job guarantee.");
+      setProgress(payload.roadmap.milestones.map((milestone) => ({ milestone_id: milestone.id, status: "not_started", skip_reason: null })));
+      setAttempts([]); setEditing(false); setDraft(null);
+      await refreshSaved();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not generate roadmap");
+    } finally { setBusy(false); }
+  };
+
+  const beginEditing = () => {
+    if (!roadmap) return;
+    setDraft(JSON.parse(JSON.stringify(roadmap)) as GeneratedRoadmap);
+    setEditing(true);
+  };
+
+  const updateActivity = (milestoneId: string, activityId: string, patch: Partial<RoadmapActivity>) => {
+    setDraft((current) => current && ({
+      ...current,
+      milestones: current.milestones.map((milestone) => milestone.id !== milestoneId ? milestone : {
+        ...milestone,
+        activities: milestone.activities.map((activity) => activity.id === activityId ? { ...activity, ...patch } : activity),
+      }),
+    }));
+  };
+
+  const moveMilestone = (index: number, offset: number) => {
+    setDraft((current) => {
+      if (!current) return current;
+      const next = [...current.milestones];
+      const target = index + offset;
+      if (target < 0 || target >= next.length) return current;
+      [next[index], next[target]] = [next[target], next[index]];
+      return { ...current, milestones: next };
+    });
+  };
+
+  const moveActivity = (milestoneId: string, index: number, offset: number) => {
+    setDraft((current) => current && ({
+      ...current,
+      milestones: current.milestones.map((milestone) => {
+        if (milestone.id !== milestoneId) return milestone;
+        const activities = [...milestone.activities];
+        const target = index + offset;
+        if (target < 0 || target >= activities.length) return milestone;
+        [activities[index], activities[target]] = [activities[target], activities[index]];
+        return { ...milestone, activities };
+      }),
+    }));
+  };
+
+  const saveEdits = async () => {
+    if (!draft || !roadmapId) return;
+    setBusy(true); setError("");
+    try {
+      const result = await requestJson<{ roadmap: GeneratedRoadmap }>(`/api/roadmaps/${roadmapId}`, "PATCH", { roadmap: draft });
+      setRoadmap(result.roadmap); setDraft(null); setEditing(false); await refreshSaved();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save edits"); }
+    finally { setBusy(false); }
+  };
+
+  const skipMilestone = async (milestone: RoadmapMilestone) => {
+    const reason = window.prompt(`Why do you want to skip optional milestone “${milestone.title}”?`);
+    if (!reason?.trim() || !roadmapId) return;
+    setBusy(true); setError("");
+    try {
+      await requestJson(`/api/roadmaps/${roadmapId}/milestones/${encodeURIComponent(milestone.id)}/skip`, "POST", { reason: reason.trim() });
+      await refreshProgress();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not skip milestone"); }
+    finally { setBusy(false); }
+  };
+
+  const resumeMilestone = async (milestoneId: string) => {
+    if (!roadmapId) return;
+    setBusy(true); setError("");
+    try {
+      await requestJson(`/api/roadmaps/${roadmapId}/milestones/${encodeURIComponent(milestoneId)}/skip`, "DELETE");
+      await refreshProgress();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not resume milestone"); }
+    finally { setBusy(false); }
+  };
+
+  const submitAttempt = async (milestoneId: string, activityId: string) => {
+    if (!roadmapId) return;
+    const key = `${milestoneId}:${activityId}`;
+    const evidence = evidenceDrafts[key];
+    if (!evidence?.evidenceText.trim()) return;
+    setBusy(true); setError("");
+    try {
+      await requestJson(`/api/roadmaps/${roadmapId}/milestones/${encodeURIComponent(milestoneId)}/activities/${encodeURIComponent(activityId)}/attempts`, "POST", {
+        evidenceText: evidence.evidenceText.trim(), ...(evidence.evidenceUrl.trim() ? { evidenceUrl: evidence.evidenceUrl.trim() } : {}),
+        ...(trustedReceiptIds.length ? { trustedReceiptIds } : {}),
+        ...(evaluationRefType && Number.isInteger(Number(evaluationRefId)) && Number(evaluationRefId) > 0
+          ? { evaluationRef: { type: evaluationRefType, id: Number(evaluationRefId) } }
+          : {}),
+      });
+      setEvidenceDrafts((current) => ({ ...current, [key]: { evidenceText: "", evidenceUrl: "" } }));
+      setTrustedReceiptIds([]);
+      setEvaluationRefType(""); setEvaluationRefId("");
+      await refreshProgress();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not submit attempt"); }
+    finally { setBusy(false); }
+  };
+
+  const deleteRoadmap = async () => {
+    if (!roadmapId || !window.confirm("Delete this roadmap and its saved attempts? This cannot be undone.")) return;
+    setBusy(true); setError("");
+    try {
+      await requestJson(`/api/roadmaps/${roadmapId}`, "DELETE");
+      setRoadmapId(""); setRoadmap(null); setProgress([]); setAttempts([]); setPracticeReady(false); setDraft(null); setEditing(false);
+      await refreshSaved();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not delete roadmap"); }
+    finally { setBusy(false); }
+  };
+
+  const displayedRoadmap = editing ? draft : roadmap;
+  const progressFor = (milestoneId: string) => progress.find((item) => item.milestone_id === milestoneId);
+
+  return (
+    <div className="min-h-screen flex flex-col bg-background">
+      <Header />
+      <main className="container mx-auto w-full max-w-5xl px-4 py-8 flex-1 space-y-6">
+        <div>
+          <h1 className="text-4xl font-black uppercase">Learning-to-work roadmap</h1>
+          <p className="mt-2 font-bold text-muted-foreground">Describe your current situation and your goal to get a first practice roadmap.</p>
+          <p className="mt-1 text-sm text-muted-foreground">Sign in with Google to generate and save roadmaps. No institution membership is required for this learner flow.</p>
+        </div>
+        <Notice kind="error">{error}</Notice>
+        {savedRoadmaps.length > 0 && (
+          <Card className="p-5 space-y-3">
+            <h2 className="font-black uppercase">Your saved roadmaps</h2>
+            <div className="flex flex-wrap gap-2">
+              {savedRoadmaps.map((saved) => <Button key={saved.id} variant={roadmapId === saved.id ? "default" : "outline"} size="sm" disabled={busy} onClick={() => openRoadmap(saved.id)}>
+                {saved.target_role} · {saved.passed_count}/{saved.milestone_count} passed
+              </Button>)}
+            </div>
+          </Card>
+        )}
+        <Card className="p-6">
+          <form onSubmit={generate} className="space-y-5">
+            <SectionTitle>Your starting point and goal</SectionTitle>
+            <div className="grid gap-4 md:grid-cols-2">
+              <Field label="Name">
+                <Input required maxLength={100} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
+              </Field>
+              <Field label="Age" hint="This first release is for adults 18 and older.">
+                <Input required type="number" min={18} max={100} value={form.age} onChange={(event) => setForm({ ...form, age: event.target.value })} />
+              </Field>
+              <Field label="Gender">
+                <Input required maxLength={80} value={form.gender} onChange={(event) => setForm({ ...form, gender: event.target.value })} placeholder="Enter your gender or preference" />
+              </Field>
+              <Field label="What do you do now?">
+                <select className={selectClass} value={form.currentStatus} onChange={(event) => setForm({ ...form, currentStatus: event.target.value })}>
+                  <option value="student">Student</option>
+                  <option value="job_seeker">Job seeker</option>
+                  <option value="working">Currently working</option>
+                  <option value="other">Other</option>
+                </select>
+              </Field>
+              <div className="md:col-span-2">
+                <Field label="Education and skills so far">
+                  <textarea className={textareaClass} rows={3} maxLength={300} required value={form.education} onChange={(event) => setForm({ ...form, education: event.target.value })} placeholder="Education, courses, or skills you have already practised" />
+                </Field>
+              </div>
+              <div className="md:col-span-2">
+                <Field label="What do you want to become?">
+                  <Input required maxLength={300} value={form.desiredRole} onChange={(event) => setForm({ ...form, desiredRole: event.target.value })} placeholder="For example: junior web developer" />
+                </Field>
+              </div>
+            </div>
+            <label className="flex items-start gap-3 text-sm font-bold">
+              <input className="mt-1" type="checkbox" required checked={form.consent} onChange={(event) => setForm({ ...form, consent: event.target.checked })} />
+              <span>I agree to send my education, current status, and desired role to the configured AI provider to generate this roadmap. My name and gender are not sent to the provider. This request is not saved as a learner profile.</span>
+            </label>
+            <Button type="submit" disabled={busy || !form.consent}>{busy ? "Building roadmap…" : "Generate roadmap"}</Button>
+          </form>
+        </Card>
+
+        {displayedRoadmap && (
+          <section className="space-y-4" aria-live="polite">
+            <Card className="p-6 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <SectionTitle>{displayedRoadmap.targetRole}</SectionTitle>
+                <div className="flex flex-wrap gap-2">
+                  {!editing && <Button variant="outline" disabled={busy} onClick={beginEditing}>Edit activities/order</Button>}
+                  {editing && <><Button disabled={busy} onClick={saveEdits}>Save edits</Button><Button variant="outline" disabled={busy} onClick={() => { setEditing(false); setDraft(null); }}>Cancel</Button></>}
+                  {!editing && roadmapId && <Button variant="outline" disabled={busy} onClick={deleteRoadmap}>Delete roadmap</Button>}
+                </div>
+              </div>
+              <p>{displayedRoadmap.summary}</p>
+              <p className="text-sm font-bold text-muted-foreground">{disclaimer}</p>
+              {!editing && roadmapId && <p className={`font-black ${practiceReady ? "text-green-700" : "text-amber-700"}`}>{practiceReady ? "Practice-ready for the defined milestones." : "Not yet practice-ready: required milestones need passing evidence reviews."}</p>}
+            </Card>
+            {displayedRoadmap.milestones.map((milestone, index) => (
+              <Card key={milestone.id} className="p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-xl font-black">{index + 1}. {milestone.title}</h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="border-2 border-foreground px-2 py-1 text-xs font-black uppercase">{milestone.required ? "Required" : "Optional"}</span>
+                    {!editing && <span className="bg-muted px-2 py-1 text-xs font-black uppercase">{progressFor(milestone.id)?.status ?? "not started"}</span>}
+                    {editing && <div className="flex gap-1"><Button size="sm" variant="outline" disabled={index === 0} onClick={() => moveMilestone(index, -1)}>↑</Button><Button size="sm" variant="outline" disabled={index === displayedRoadmap.milestones.length - 1} onClick={() => moveMilestone(index, 1)}>↓</Button></div>}
+                    {!editing && !milestone.required && progressFor(milestone.id)?.status !== "skipped" && <Button size="sm" variant="outline" disabled={busy} onClick={() => skipMilestone(milestone)}>Skip optional</Button>}
+                    {!editing && !milestone.required && progressFor(milestone.id)?.status === "skipped" && <Button size="sm" variant="outline" disabled={busy} onClick={() => resumeMilestone(milestone.id)}>Resume</Button>}
+                  </div>
+                </div>
+                <p>{milestone.outcome}</p>
+                <div>
+                  <h3 className="font-black">Skills to practise</h3>
+                  <ul className="list-disc pl-5">{milestone.competencies.map((skill) => <li key={skill}>{skill}</li>)}</ul>
+                </div>
+                {milestone.activities.map((activity, activityIndex) => {
+                  const key = `${milestone.id}:${activity.id}`;
+                  const activityAttempts = attempts.filter((attempt) => attempt.milestone_id === milestone.id && attempt.activity_id === activity.id);
+                  const evidence = evidenceDrafts[key] ?? { evidenceText: "", evidenceUrl: "" };
+                  return (
+                    <div key={activity.id} className="border-l-4 border-primary pl-4 space-y-2">
+                      {editing ? <>
+                        <div className="flex items-center justify-between gap-2"><Input value={activity.title} onChange={(event) => updateActivity(milestone.id, activity.id, { title: event.target.value })} /><div className="flex gap-1"><Button size="sm" variant="outline" disabled={activityIndex === 0} onClick={() => moveActivity(milestone.id, activityIndex, -1)}>↑</Button><Button size="sm" variant="outline" disabled={activityIndex === milestone.activities.length - 1} onClick={() => moveActivity(milestone.id, activityIndex, 1)}>↓</Button></div></div>
+                        <p className="text-xs uppercase text-muted-foreground">{activity.tool.replaceAll("_", " ")}</p>
+                        <Field label="Objective"><textarea className={textareaClass} rows={2} value={activity.objective} onChange={(event) => updateActivity(milestone.id, activity.id, { objective: event.target.value })} /></Field>
+                        <Field label="Instructions (one per line)"><textarea className={textareaClass} rows={4} value={activity.instructions.join("\n")} onChange={(event) => updateActivity(milestone.id, activity.id, { instructions: event.target.value.split("\n").slice(0, 10) })} /></Field>
+                        <Field label="Evidence to submit"><textarea className={textareaClass} rows={2} value={activity.evidence} onChange={(event) => updateActivity(milestone.id, activity.id, { evidence: event.target.value })} /></Field>
+                        <p className="text-sm"><strong>Pass criteria (fixed):</strong> {activity.passCriteria} · {activity.passThreshold}/100</p>
+                      </> : <>
+                        <h3 className="font-black">{activity.title} <span className="text-xs uppercase text-muted-foreground">· {activity.tool.replaceAll("_", " ")}</span></h3>
+                        <p>{activity.objective}</p>
+                        <ol className="list-decimal pl-5">{activity.instructions.map((instruction, instructionIndex) => <li key={`${activity.id}-${instructionIndex}`}>{instruction}</li>)}</ol>
+                        <p><strong>Evidence:</strong> {activity.evidence}</p>
+                        <p><strong>Pass criteria:</strong> {activity.passCriteria} (practice threshold: {activity.passThreshold}/100)</p>
+                        {["youtube_feedback", "self_practice"].includes(activity.tool) && progressFor(milestone.id)?.status !== "skipped" && (
+                          <div className="mt-3 space-y-2 rounded border-2 border-muted p-3">
+                            <h4 className="font-black">Submit an attempt for review</h4>
+                            <textarea className={textareaClass} rows={3} minLength={10} maxLength={4000} value={evidence.evidenceText} onChange={(event) => setEvidenceDrafts({ ...evidenceDrafts, [key]: { ...evidence, evidenceText: event.target.value } })} placeholder="Describe your attempt and what you learned. Do not include passwords or sensitive personal information." />
+                            <Input type="url" value={evidence.evidenceUrl} onChange={(event) => setEvidenceDrafts({ ...evidenceDrafts, [key]: { ...evidence, evidenceUrl: event.target.value } })} placeholder="Optional HTTPS link to your YouTube video" />
+                            <div className="grid gap-2 sm:grid-cols-[1fr_1fr]">
+                              <select className={selectClass} value={evaluationRefType} onChange={(event) => setEvaluationRefType(event.target.value as EvaluationReference["type"] | "")}>
+                                <option value="">No saved analyzer evaluation</option>
+                                <option value="concept">Concept evaluation</option>
+                                <option value="project">Project evaluation</option>
+                                <option value="custom">Custom evaluation</option>
+                              </select>
+                              <Input type="number" min={1} step={1} value={evaluationRefId} disabled={!evaluationRefType} onChange={(event) => setEvaluationRefId(event.target.value)} placeholder="Saved evaluation ID" />
+                            </div>
+                            {trustedReceiptIds.length > 0 && <p className="text-xs font-bold text-green-700">{trustedReceiptIds.length} verified analyzer result(s) ready to attach from your last analysis. The server validates ownership and the evaluator still reviews the results.</p>}
+                            {evaluationRefType && <p className="text-xs text-muted-foreground">The server verifies this saved evaluation belongs to your account and institution. Legacy saved records are treated as unverified evidence; no score is imported automatically.</p>}
+                            <Button size="sm" disabled={busy || evidence.evidenceText.trim().length < 10} onClick={() => submitAttempt(milestone.id, activity.id)}>Submit attempt</Button>
+                            <p className="text-xs text-muted-foreground">Submissions remain pending review; this form does not assign a score or pass a milestone.</p>
+                          </div>
+                        )}
+                        {activityAttempts.length > 0 && <ul className="space-y-1 text-sm">{activityAttempts.map((attempt) => <li key={attempt.id}>Attempt {attempt.attempt_number}: {attempt.status.replaceAll("_", " ")}{attempt.score !== null ? ` · ${attempt.score}/100` : ""}{attempt.evaluationReference ? ` · linked ${attempt.evaluationReference.type} evaluation #${attempt.evaluationReference.id}` : ""} · {new Date(attempt.created_at).toLocaleString()}{attempt.assessor_feedback ? ` — ${attempt.assessor_feedback}` : ""}</li>)}</ul>}
+                      </>}
+                    </div>
+                  );
+                })}
+              </Card>
+            ))}
+            <p className="text-xs text-muted-foreground">Roadmap edits, optional skips, and attempts are saved. Attempts stay pending until an authorized reviewer or verified tool assessment evaluates them. Public learners receive self-practice activities; YouTube Feedback is available only to learners with institution access. Other external tools are not connected.</p>
+          </section>
+        )}
+      </main>
+      <Footer />
+    </div>
+  );
+}

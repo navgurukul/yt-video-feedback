@@ -465,6 +465,8 @@ const VideoAnalyzer = () => {
     
     (async () => {
       let projectRubric: any = null;
+      let storedEvaluationRef: { type: "concept" | "project" | "custom"; id: number } | null = null;
+      const trustedEvaluationReceiptIds: string[] = [];
       try {
         let evaluationPayload = {};
         // let projectRubric: any = null;
@@ -506,6 +508,7 @@ const VideoAnalyzer = () => {
             accuracyResp = accuracyResult.response;
             accuracyData = accuracyResult.data;
             accuracyModel = accuracyResult.actualModelUsed;
+            if (typeof accuracyData.trusted_evaluation_receipt_id === "string") trustedEvaluationReceiptIds.push(accuracyData.trusted_evaluation_receipt_id);
             
             // Capture API call metrics - 1st call
             if (accuracyData.metrics) {
@@ -602,6 +605,7 @@ const VideoAnalyzer = () => {
             abilityResp = abilityResult.response;
             abilityData = abilityResult.data;
             abilityModel = abilityResult.actualModelUsed;
+            if (typeof abilityData.trusted_evaluation_receipt_id === "string") trustedEvaluationReceiptIds.push(abilityData.trusted_evaluation_receipt_id);
             
             // Capture API call metrics - 2nd call
             if (abilityData.metrics) {
@@ -702,6 +706,7 @@ const VideoAnalyzer = () => {
             resp = customResult.response;
             data = customResult.data;
             actualModelUsed = customResult.actualModelUsed;
+            if (typeof data.trusted_evaluation_receipt_id === "string") trustedEvaluationReceiptIds.push(data.trusted_evaluation_receipt_id);
             
             // Capture API call metrics
             if (data.metrics) {
@@ -842,6 +847,7 @@ const VideoAnalyzer = () => {
             resp = projectResult.response;
             data = projectResult.data;
             actualModelUsed = projectResult.actualModelUsed;
+            if (typeof data.trusted_evaluation_receipt_id === "string") trustedEvaluationReceiptIds.push(data.trusted_evaluation_receipt_id);
             
             // Capture API call metrics
             if (data.metrics) {
@@ -937,6 +943,7 @@ const VideoAnalyzer = () => {
               userEmail: user.email,
               videoUrl,
               evaluationData: evaluationPayload,
+              trustedEvaluationReceiptIds,
               videoType,
               selectedPhase: videoType !== "other" ? selectedPhase : null,
               selectedVideoTitle: videoType === "concept" ? selectedVideoTitle : null,
@@ -961,6 +968,13 @@ const VideoAnalyzer = () => {
             }
 
             const result = await response.json();
+            const savedId = Number(result?.id);
+            if (result?.success && Number.isInteger(savedId) && savedId > 0) {
+              storedEvaluationRef = {
+                type: videoType === "concept" ? "concept" : videoType === "project" ? "project" : "custom",
+                id: savedId,
+              };
+            }
           }
         } catch (dbErr) {
           console.warn('Failed to save evaluation to PostgreSQL:', dbErr);
@@ -981,6 +995,8 @@ const VideoAnalyzer = () => {
               projectRubric,
               selectedPhase,
               selectedVideoTitle,
+              evaluationRef: storedEvaluationRef,
+              trustedEvaluationReceiptIds,
               customPrompt,
               customContext
             } 
