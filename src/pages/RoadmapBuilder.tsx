@@ -5,6 +5,7 @@ import { Footer } from "@/components/Footer";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { VideoRecorder } from "@/components/VideoRecorder";
 import { apiFetch } from "@/lib/api";
 import { Field, Notice, SectionTitle, selectClass, textareaClass } from "./admin/ui";
 
@@ -13,6 +14,8 @@ interface RoadmapActivity {
   title: string;
   tool: string;
   objective: string;
+  lessonContent?: string;
+  practicePrompt?: string;
   instructions: string[];
   evidence: string;
   passCriteria: string;
@@ -94,10 +97,12 @@ const developmentForm = {
   constraints: "I have my parents' smartphone and laptop", successEvidence: "Improved communication skills, improved explanation skills, improved public speaking, and good academic marks", salesContext: "", consent: false,
 };
 
-async function requestJson<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+async function requestJson<T>(path: string, method = "GET", body?: unknown, headers?: HeadersInit): Promise<T> {
+  const requestHeaders = new Headers(headers);
+  if (body !== undefined) requestHeaders.set("Content-Type", "application/json");
   const response = await apiFetch(path, {
     method,
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    headers: requestHeaders,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const payload = response.status === 204 ? null : await response.json().catch(() => null);
@@ -350,20 +355,23 @@ export default function RoadmapBuilder() {
     finally { setBusy(false); }
   };
 
-  const submitAttempt = async (milestoneId: string, activityId: string) => {
+  const submitAttempt = async (milestoneId: string, activityId: string, uploadedVideoUrl?: string) => {
     if (!roadmapId) return;
     const key = `${milestoneId}:${activityId}`;
     const evidence = evidenceDrafts[key];
-    if (!evidence?.evidenceText.trim()) return;
+    const evidenceText = evidence?.evidenceText.trim() || (uploadedVideoUrl ? "Recorded a video demonstration for this activity." : "");
+    if (!evidenceText) return;
+    const evidenceUrl = uploadedVideoUrl || evidence?.evidenceUrl.trim() || "";
     setBusy(true); setError("");
     try {
+      const geminiKey = localStorage.getItem("gemini_api_key")?.trim();
       await requestJson(`/api/roadmaps/${roadmapId}/milestones/${encodeURIComponent(milestoneId)}/activities/${encodeURIComponent(activityId)}/attempts`, "POST", {
-        evidenceText: evidence.evidenceText.trim(), ...(evidence.evidenceUrl.trim() ? { evidenceUrl: evidence.evidenceUrl.trim() } : {}),
+        evidenceText, ...(evidenceUrl ? { evidenceUrl } : {}),
         ...(trustedReceiptIds.length ? { trustedReceiptIds } : {}),
         ...(evaluationRefType && Number.isInteger(Number(evaluationRefId)) && Number(evaluationRefId) > 0
           ? { evaluationRef: { type: evaluationRefType, id: Number(evaluationRefId) } }
           : {}),
-      });
+      }, geminiKey ? { "X-Gemini-Api-Key": geminiKey } : undefined);
       setEvidenceDrafts((current) => ({ ...current, [key]: { evidenceText: "", evidenceUrl: "" } }));
       setTrustedReceiptIds([]);
       setEvaluationRefType(""); setEvaluationRefId("");
@@ -636,14 +644,23 @@ export default function RoadmapBuilder() {
                       </> : <>
                         <h3 className="font-black">{activity.title} <span className="text-xs uppercase text-muted-foreground">· {activity.tool.replace(/_/g, " ")}{activity.estimatedMinutes ? ` · ${activity.estimatedMinutes} minutes` : ""}{activity.practiceType ? ` · ${activity.practiceType.replace(/_/g, " ")}` : ""}</span></h3>
                         <p>{activity.objective}</p>
+                        {activity.lessonContent && <div className="border-2 border-foreground bg-muted p-4 space-y-2"><h4 className="font-black uppercase">Learn here</h4><p className="whitespace-pre-wrap">{activity.lessonContent}</p></div>}
+                        {activity.practicePrompt && <div className="border-l-4 border-primary pl-4"><p className="font-black">Practice now</p><p>{activity.practicePrompt}</p></div>}
                         <ol className="list-decimal pl-5">{activity.instructions.map((instruction, instructionIndex) => <li key={`${activity.id}-${instructionIndex}`}>{instruction}</li>)}</ol>
                         <p><strong>Evidence:</strong> {activity.evidence}</p>
                         <p><strong>Pass criteria:</strong> {activity.passCriteria} (practice threshold: {activity.passThreshold}/100)</p>
+                        {activity.tool === "self_practice" && progressFor(milestone.id)?.status !== "skipped" && <VideoRecorder
+                          title={`${activity.title} - ${form.name || "My Goal Achiever"}`}
+                          description={`Practice evidence for ${activity.objective}`}
+                          disabled={busy}
+                          onUploaded={(videoUrl) => void submitAttempt(milestone.id, activity.id, videoUrl)}
+                        />}
                         {["youtube_feedback", "self_practice"].includes(activity.tool) && progressFor(milestone.id)?.status !== "skipped" && (
                           <div className="mt-3 space-y-2 rounded border-2 border-muted p-3">
-                            <h4 className="font-black">Submit an attempt for review</h4>
-                            <textarea className={textareaClass} rows={3} minLength={10} maxLength={4000} value={evidence.evidenceText} onChange={(event) => setEvidenceDrafts({ ...evidenceDrafts, [key]: { ...evidence, evidenceText: event.target.value } })} placeholder="Describe your attempt and what you learned. Do not include passwords or sensitive personal information." />
-                            <Input type="url" value={evidence.evidenceUrl} onChange={(event) => setEvidenceDrafts({ ...evidenceDrafts, [key]: { ...evidence, evidenceUrl: event.target.value } })} placeholder="Optional HTTPS link to your YouTube video" />
+                            <h4 className="font-black">AI Learning Lab evaluation</h4>
+                            <p className="text-sm text-muted-foreground">Complete the lesson and practice task above. Submit your answer here for immediate evaluation. If it does not meet the threshold, revise it and submit again.</p>
+                            <textarea className={textareaClass} rows={5} minLength={10} maxLength={4000} value={evidence.evidenceText} onChange={(event) => setEvidenceDrafts({ ...evidenceDrafts, [key]: { ...evidence, evidenceText: event.target.value } })} placeholder="Write your completed practice task here. Do not include passwords or sensitive personal information." />
+                            {activity.tool !== "self_practice" && <Input type="url" value={evidence.evidenceUrl} onChange={(event) => setEvidenceDrafts({ ...evidenceDrafts, [key]: { ...evidence, evidenceUrl: event.target.value } })} placeholder="Optional HTTPS link to your YouTube video" />}
                             <div className="grid gap-2 sm:grid-cols-[1fr_1fr]">
                               <select className={selectClass} value={evaluationRefType} onChange={(event) => setEvaluationRefType(event.target.value as EvaluationReference["type"] | "")}>
                                 <option value="">No saved analyzer evaluation</option>
@@ -655,8 +672,8 @@ export default function RoadmapBuilder() {
                             </div>
                             {trustedReceiptIds.length > 0 && <p className="text-xs font-bold text-green-700">{trustedReceiptIds.length} verified analyzer result(s) ready to attach from your last analysis. The server validates ownership and the evaluator still reviews the results.</p>}
                             {evaluationRefType && <p className="text-xs text-muted-foreground">The server verifies this saved evaluation belongs to your account and institution. Legacy saved records are treated as unverified evidence; no score is imported automatically.</p>}
-                            <Button size="sm" disabled={busy || evidence.evidenceText.trim().length < 10} onClick={() => submitAttempt(milestone.id, activity.id)}>Submit attempt</Button>
-                            <p className="text-xs text-muted-foreground">Submissions remain pending review; this form does not assign a score or pass a milestone.</p>
+                            <Button size="sm" disabled={busy || evidence.evidenceText.trim().length < 10} onClick={() => submitAttempt(milestone.id, activity.id)}>Submit for AI evaluation</Button>
+                            <p className="text-xs text-muted-foreground">The AI Learning Lab scores your submission immediately. A below-threshold result includes specific retry guidance.</p>
                           </div>
                         )}
                         {activityAttempts.length > 0 && <ul className="space-y-1 text-sm">{activityAttempts.map((attempt) => <li key={attempt.id}>Attempt {attempt.attempt_number}: {attempt.status.replace(/_/g, " ")}{attempt.score !== null ? ` · ${attempt.score}/100` : ""}{attempt.evaluationReference ? ` · linked ${attempt.evaluationReference.type} evaluation #${attempt.evaluationReference.id}` : ""} · {new Date(attempt.created_at).toLocaleString()}{attempt.assessor_feedback ? ` — ${attempt.assessor_feedback}` : ""}</li>)}</ul>}
@@ -666,7 +683,7 @@ export default function RoadmapBuilder() {
                 })}
               </Card>
             ))}
-            <p className="text-xs text-muted-foreground">Roadmap edits, optional skips, and attempts are saved. Attempts stay pending until an authorized reviewer or verified tool assessment evaluates them. Public learners receive self-practice activities; YouTube Feedback is available only to learners with institution access. Other external tools are not connected.</p>
+            <p className="text-xs text-muted-foreground">Each new activity includes a built-in lesson and practice task. The AI Learning Lab evaluates submissions immediately; below-threshold attempts can be revised and submitted again without using external resources.</p>
           </section>
         )}
       </main>

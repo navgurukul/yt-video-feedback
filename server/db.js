@@ -59,6 +59,5 @@ pgPool.query('SELECT current_database() AS db, current_setting(\'transaction_rea
 });
 
 pgPool.on('error', (err) => {
-  console.error('Unexpected error on idle client', err);
-  process.exit(-1);
+  console.error('PostgreSQL idle client error; the pool will replace it:', err.message);
 });

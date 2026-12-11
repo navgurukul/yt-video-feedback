@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { pgPool } from '../db.js';
 import { audit } from '../lib/audit.js';
 import { generateRoadmapJson } from '../lib/deepseek.js';
+import { resolveGeminiKey, runPrompt } from '../lib/gemini.js';
 import { requireRole } from '../middleware/auth.js';
 import { handle, HttpError } from './admin.js';
 
@@ -67,6 +68,8 @@ const Activity = z.object({
   title: z.string().min(1).max(180),
   tool: z.enum(['self_practice', 'youtube_feedback', 'project_analyzer', 'ai_interviewer', 'flowchart', 'prompt_tool']),
   objective: z.string().min(1).max(800),
+  lessonContent: z.string().min(1).max(4000).optional(),
+  practicePrompt: z.string().min(1).max(1200).optional(),
   instructions: z.array(z.string().min(1).max(500)).min(1).max(10),
   evidence: z.string().min(1).max(500),
   passCriteria: z.string().min(1).max(500),
@@ -87,6 +90,13 @@ const WeeklyPlanEntry = z.object({
 
 const WeeklyPlanChunk = z.object({
   weeklyPlan: z.array(WeeklyPlanEntry).min(1).max(52),
+}).strict();
+
+const AttemptEvaluation = z.object({
+  score: z.number().int().min(0).max(100),
+  passed: z.boolean(),
+  feedback: z.string().min(1).max(1200),
+  improvementHints: z.array(z.string().min(1).max(500)).min(1).max(5),
 }).strict();
 
 const Roadmap = z.object({
@@ -112,7 +122,7 @@ const SYSTEM_PROMPT = `You are a practical transformation roadmap planner for ca
 
 Design a realistic, progressive plan from the learner's current ability to their stated outcome by the target date. Use the learner's weekly hours, constraints, learning preferences, support environment, and target situations. Prioritize the largest capability gaps, but begin with small achievable wins that build confidence.
 
-Keep milestones ordered by prerequisites and divide the plan into meaningful phases. Each milestone must contain several small activities that can fit within the learner's available time. Activities may use only enabled tools. The tool field is an enabled platform tool identifier; the separate practiceType field must be one of lesson, role_play, real_world, reflection, or assessment. Never place a tool identifier in practiceType. Include real-world practice, role-play, reflection, and evidence collection where appropriate. For communication, travel, sales, and school goals, create task-specific scripts or prompts without assuming that a script will replace judgement or safety awareness.
+Keep milestones ordered by prerequisites and divide the plan into meaningful phases. Each milestone must contain several small activities that can fit within the learner's available time. Activities must be fully self-contained: include a concise lessonContent that teaches the required concept, a practicePrompt that the learner can complete immediately, and step-by-step instructions. Do not tell learners to search the internet, use textbooks, ask an AI, or visit another website. The tool field must be self_practice. The separate practiceType field must be one of lesson, role_play, real_world, reflection, or assessment. Never place a tool identifier in practiceType. For communication, travel, sales, and school goals, create task-specific scripts or prompts without assuming that a script will replace judgement or safety awareness.
 
 For every activity, provide concrete instructions, an estimated effort, evidence to submit, observable pass criteria, and a 0-100 practice threshold. Define a minimum success outcome and a stretch outcome. Mark a milestone required unless it is genuinely optional; required outcomes must not be bypassed. Include a review checkpoint after each milestone and explain when the learner should reduce, repeat, or advance an activity based on their evidence.
 
@@ -121,6 +131,12 @@ Respect budget, device, internet, accessibility, family, work, safety, and langu
 const WEEKLY_PLAN_SYSTEM_PROMPT = `You are a practical weekly planning assistant. Return only a JSON object with a weeklyPlan array matching the requested schema.
 
 Generate exactly the requested consecutive weeks. Every entry must have a specific measurable focus, estimatedMinutes within the learner's weekly capacity, observable evidence, and a decision checkpoint. Make later weeks progressively harder and align all work with the learner's stated goal, current ability, schedule, constraints, and target date. Include real-world practice, reflection, and evidence. Do not add milestones, explanations, or any field outside the requested schema. Never promise guaranteed outcomes.`;
+
+const ATTEMPT_EVALUATION_SYSTEM_PROMPT = `You are the AI Learning Lab evaluator for a self-contained roadmap activity. Return only a JSON object matching the requested schema.
+
+Evaluate the learner's submitted evidence against the activity lesson, practice prompt, pass criteria, and pass threshold. Reward demonstrated understanding and correct application, not length or confidence. Identify specific gaps and give actionable retry guidance. A score below the pass threshold means passed=false. Do not invent evidence the learner did not provide. Do not recommend external websites, textbooks, search engines, or other AI tools. Use supportive, age-appropriate language and never promise a result.`;
+
+const VIDEO_EVALUATION_SYSTEM_PROMPT = `You are the AI Learning Lab video evaluator for a self-contained roadmap activity. Watch the learner's submitted video and evaluate it against the activity lesson, practice prompt, pass criteria, and pass threshold. Assess observable performance, accuracy, clarity, and demonstrated application. A score below the pass threshold means passed=false. Identify specific gaps and give actionable retry guidance. Do not invent content that is not visible or audible. Do not recommend external resources. Use supportive, age-appropriate language and never promise a result.`;
 
 const DISCLAIMER = 'This is practice guidance, not a certification, job guarantee, or proof of employability.';
 const uuid = z.string().uuid();
@@ -202,6 +218,80 @@ function assertEditableRoadmap(baseline, edited) {
 }
 
 export function registerRoadmapRoutes(app) {
+  app.post('/api/roadmaps/youtube-upload', handle(async (req, res) => {
+      const providerToken = typeof req.headers['x-google-provider-token'] === 'string'
+        ? req.headers['x-google-provider-token'].trim()
+        : '';
+      if (!providerToken) {
+        throw new HttpError(403, 'Google authorization with YouTube upload permission is required', { code: 'YOUTUBE_AUTH_REQUIRED' });
+      }
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        throw new HttpError(400, 'A video recording is required');
+      }
+      const contentType = String(req.headers['content-type'] || '').split(';')[0].trim();
+      if (!['video/webm', 'video/mp4', 'video/quicktime'].includes(contentType)) {
+        throw new HttpError(415, 'The recording must be WebM, MP4, or MOV');
+      }
+      if (req.body.length > 100 * 1024 * 1024) {
+        throw new HttpError(413, 'The video recording must be 100 MB or smaller');
+      }
+      const decodeHeader = (value) => {
+        try { return decodeURIComponent(String(value || '')); }
+        catch { return String(value || ''); }
+      };
+      const title = decodeHeader(req.headers['x-video-title']).trim().slice(0, 100) || 'My Goal Achiever practice video';
+      const description = decodeHeader(req.headers['x-video-description']).trim().slice(0, 5000) ||
+        'Practice evidence recorded in My Goal Achiever.';
+
+      const metadata = JSON.stringify({
+        snippet: { title, description, categoryId: '27' },
+        status: { privacyStatus: 'unlisted', selfDeclaredMadeForKids: false },
+      });
+      const initiate = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${providerToken}`,
+          'Content-Type': 'application/json; charset=UTF-8',
+          'X-Upload-Content-Type': contentType,
+          'X-Upload-Content-Length': String(req.body.length),
+        },
+        body: metadata,
+      });
+      if (!initiate.ok) {
+        const details = await initiate.text().catch(() => '');
+        if (initiate.status === 401 || initiate.status === 403) {
+          throw new HttpError(403, 'Google authorization for YouTube upload is missing or expired', {
+            code: 'YOUTUBE_AUTH_REQUIRED', details: details.slice(0, 500),
+          });
+        }
+        throw new HttpError(502, `YouTube upload could not be started (HTTP ${initiate.status})`, details.slice(0, 500));
+      }
+      const uploadUrl = initiate.headers.get('location');
+      if (!uploadUrl) throw new HttpError(502, 'YouTube upload did not return an upload URL');
+
+      const upload = await fetch(uploadUrl, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${providerToken}`,
+          'Content-Type': contentType,
+          'Content-Length': String(req.body.length),
+        },
+        body: req.body,
+      });
+      if (!upload.ok) {
+        const details = await upload.text().catch(() => '');
+        throw new HttpError(502, `YouTube upload failed (HTTP ${upload.status})`, details.slice(0, 500));
+      }
+      const uploaded = await upload.json();
+      if (!uploaded?.id) throw new HttpError(502, 'YouTube upload completed without a video ID');
+      res.status(201).json({
+        videoId: uploaded.id,
+        videoUrl: `https://www.youtube.com/watch?v=${uploaded.id}`,
+        privacyStatus: 'unlisted',
+      });
+    }),
+  );
+
   app.get('/api/roadmaps/profiles', handle(async (req, res) => {
     const result = await pgPool.query(
       `SELECT id, profile_name, relationship, profile_data, created_at, updated_at
@@ -239,7 +329,7 @@ export function registerRoadmapRoutes(app) {
   app.post('/api/roadmaps/generate', handle(async (req, res) => {
     const intake = Intake.parse(req.body);
     await reserveGeneration(req.user.id);
-    const allowedTools = req.tenant?.isPublicLearner ? ['self_practice'] : ['self_practice', 'youtube_feedback'];
+    const allowedTools = ['self_practice'];
     const userPrompt = JSON.stringify({
       planningDate: new Date().toISOString().slice(0, 10),
       learnerContext: {
@@ -282,7 +372,9 @@ export function registerRoadmapRoutes(app) {
           timeframe: 'weekly or fortnightly phase', reviewCheckpoint: 'specific evidence-based review rule',
           competencies: ['string'],
           activities: [{
-            id: 'string', title: 'string', tool: 'one enabled tool id only', objective: 'string',
+            id: 'string', title: 'string', tool: 'self_practice', objective: 'string',
+            lessonContent: 'complete self-contained lesson the learner can study immediately',
+            practicePrompt: 'specific task the learner can complete without external resources',
             instructions: ['string'], evidence: 'string', passCriteria: 'string', passThreshold: '0-100 number',
             estimatedMinutes: 'integer', practiceType: 'one of lesson | role_play | real_world | reflection | assessment; never a tool id',
           }],
@@ -388,6 +480,9 @@ export function registerRoadmapRoutes(app) {
       }
       for (const activity of milestone.activities) {
         if (!allowedTools.includes(activity.tool)) throw new HttpError(502, 'Roadmap provider selected a tool that is not enabled');
+        if (!activity.lessonContent || !activity.practicePrompt) {
+          throw new HttpError(502, 'Roadmap provider did not include a self-contained lesson and practice task');
+        }
       }
     }
     if (new Set(generated.milestones.map((milestone) => milestone.id)).size !== generated.milestones.length) {
@@ -712,17 +807,77 @@ export function registerRoadmapRoutes(app) {
         'SELECT status FROM roadmap_milestone_progress WHERE roadmap_id = $1 AND milestone_id = $2 FOR UPDATE', [id, milestoneId],
       )).rows[0];
       if (progress?.status === 'skipped') throw new HttpError(409, 'Resume this optional milestone before submitting an attempt');
+
+      let evaluation;
+      if (activity.tool === 'self_practice') {
+        const evaluationPrompt = JSON.stringify({
+          activity: {
+            title: activity.title,
+            objective: activity.objective,
+            lessonContent: activity.lessonContent,
+            practicePrompt: activity.practicePrompt,
+            instructions: activity.instructions,
+            passCriteria: activity.passCriteria,
+            passThreshold: activity.passThreshold,
+          },
+          learnerSubmission: body.evidenceText,
+          outputSchema: {
+            score: 'integer from 0 to 100',
+            passed: 'true when score meets the passThreshold',
+            feedback: 'specific explanation of demonstrated understanding and gaps',
+            improvementHints: ['actionable retry instructions based only on this activity'],
+          },
+        });
+        try {
+          if (body.evidenceUrl) {
+            const suppliedGeminiKey = typeof req.headers['x-gemini-api-key'] === 'string'
+              ? req.headers['x-gemini-api-key'].trim() : '';
+            const gemini = await resolveGeminiKey(req.tenant?.institutionId, suppliedGeminiKey || null);
+            if (!gemini.key) throw new HttpError(503, 'A Gemini API key is required to evaluate recorded videos');
+            const videoPrompt = `${VIDEO_EVALUATION_SYSTEM_PROMPT}\n\n${evaluationPrompt}`;
+            const result = await runPrompt({
+              apiKey: gemini.key,
+              model: 'gemini-3.5-flash-lite',
+              videoUrl: body.evidenceUrl,
+              promptText: videoPrompt,
+              generationConfig: { responseMimeType: 'application/json' },
+            });
+            evaluation = AttemptEvaluation.parse(result.parsed);
+          } else {
+            evaluation = AttemptEvaluation.parse(await generateRoadmapJson({
+              systemPrompt: ATTEMPT_EVALUATION_SYSTEM_PROMPT,
+              userPrompt: evaluationPrompt,
+            }));
+          }
+        } catch (error) {
+          if (error instanceof z.ZodError) {
+            throw new HttpError(502, 'AI Learning Lab returned an unsupported evaluation',
+              error.issues.map((issue) => `${issue.path.join('.') || 'evaluation'}: ${issue.message}`));
+          }
+          if (error.status) throw error;
+          throw new HttpError(502, 'AI Learning Lab could not evaluate this attempt');
+        }
+        if (evaluation.passed !== (evaluation.score >= activity.passThreshold)) {
+          throw new HttpError(502, 'AI Learning Lab returned an inconsistent evaluation');
+        }
+      }
+
       const max = (await client.query(
         `SELECT COALESCE(MAX(attempt_number),0)::int AS attempt_number FROM roadmap_activity_attempts
           WHERE roadmap_id = $1 AND milestone_id = $2 AND activity_id = $3`, [id, milestoneId, activityId],
       )).rows[0].attempt_number;
+      const attemptStatus = evaluation ? (evaluation.passed ? 'passed' : 'needs_work') : 'pending_review';
+      const assessorFeedback = evaluation
+        ? `${evaluation.feedback}\n\nImprove before retrying:\n- ${evaluation.improvementHints.join('\n- ')}`
+        : null;
       attempt = (await client.query(
         `INSERT INTO roadmap_activity_attempts
-           (roadmap_id, milestone_id, activity_id, user_id, attempt_number, evidence_text, evidence_url)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
-         RETURNING id, milestone_id, activity_id, attempt_number, status, evidence_text, evidence_url, created_at`,
-        [id, milestoneId, activityId, req.user.id, max + 1, body.evidenceText,
-            body.evidenceUrl ?? linkedEvaluation?.video_url ?? verifiedReceipts[0]?.video_url ?? null],
+           (roadmap_id, milestone_id, activity_id, user_id, attempt_number, status, score, evidence_text, evidence_url, assessor_feedback)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+         RETURNING id, milestone_id, activity_id, attempt_number, status, score, evidence_text, evidence_url, assessor_feedback, created_at`,
+        [id, milestoneId, activityId, req.user.id, max + 1, attemptStatus, evaluation?.score ?? null,
+          body.evidenceText, body.evidenceUrl ?? linkedEvaluation?.video_url ?? verifiedReceipts[0]?.video_url ?? null,
+          assessorFeedback],
       )).rows[0];
       if (linkedEvaluation) {
         const foreignKey = EVALUATION_TABLES[body.evaluationRef.type].foreignKey;
@@ -738,11 +893,12 @@ export function registerRoadmapRoutes(app) {
         );
         await client.query('UPDATE verified_evaluation_receipts SET attached_at = NOW() WHERE id = $1', [receipt.id]);
       }
+      const milestoneStatus = evaluation?.passed ? 'passed' : (evaluation ? 'needs_work' : 'pending_review');
       await client.query(
         `INSERT INTO roadmap_milestone_progress (roadmap_id, milestone_id, status)
-         VALUES ($1,$2,'pending_review')
-         ON CONFLICT (roadmap_id, milestone_id) DO UPDATE SET status = 'pending_review', updated_at = NOW()
-         WHERE roadmap_milestone_progress.status <> 'passed'`, [id, milestoneId],
+         VALUES ($1,$2,$3)
+         ON CONFLICT (roadmap_id, milestone_id) DO UPDATE SET status = $3, updated_at = NOW()
+         WHERE roadmap_milestone_progress.status <> 'passed'`, [id, milestoneId, milestoneStatus],
       );
       await client.query('COMMIT');
     } catch (error) {

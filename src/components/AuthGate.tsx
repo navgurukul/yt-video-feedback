@@ -96,7 +96,10 @@ const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
   const startGoogle = async () => {
     try {
-      await supabase.auth.signInWithOAuth({ provider: "google", options: { redirectTo: window.location.href } });
+      await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: window.location.href, scopes: "https://www.googleapis.com/auth/youtube.upload" },
+      });
     } catch (err) {
       console.error("AuthGate: signInWithOAuth error", err);
     }

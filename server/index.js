@@ -33,10 +33,14 @@ app.use(
   cors({
     origin: CORS_ORIGINS,
     credentials: true,
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Institution-Id']
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Institution-Id', 'X-Google-Provider-Token', 'X-Video-Title', 'X-Video-Description', 'X-Gemini-Api-Key']
   })
 );
-app.use(express.json({ limit: '5mb' }));
+app.use('/api/roadmaps/youtube-upload', express.raw({
+  type: ['video/webm', 'video/mp4', 'video/quicktime'],
+  limit: '100mb',
+}));
+app.use(express.json({ type: 'application/json', limit: '5mb' }));
 
 // Health endpoint for readiness checks (public)
 app.get('/health', (req, res) => {

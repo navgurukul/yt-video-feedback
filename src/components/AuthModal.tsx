@@ -26,7 +26,10 @@ export const AuthModal = ({ isOpen, onClose, type }: AuthModalProps) => {
       }
 
       setLoading(true);
-      const res = await supabase.auth.signInWithOAuth({ provider: "google", options: { redirectTo: window.location.href } });
+      const res = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: window.location.href, scopes: "https://www.googleapis.com/auth/youtube.upload" },
+      });
       console.log("AuthModal: handleGoogle - signInWithOAuth returned:", res);
       try {
         const prev = JSON.parse(localStorage.getItem("supabase_auth_debug") || "[]");
