@@ -37,7 +37,7 @@ app.use(
   })
 );
 app.use('/api/roadmaps/youtube-upload', express.raw({
-  type: ['video/webm', 'video/mp4', 'video/quicktime'],
+  type: (req) => /^video\/(?:webm|mp4|quicktime)(?:;|$)/i.test(req.headers['content-type'] || ''),
   limit: '100mb',
 }));
 app.use(express.json({ type: 'application/json', limit: '5mb' }));

@@ -11,6 +11,7 @@ interface VideoRecorderProps {
 }
 
 const YOUTUBE_UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload";
+const YOUTUBE_AUTH_RETURN_KEY = "youtube_upload_return_to";
 
 function supportedMimeType() {
   const types = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm", "video/mp4"];
@@ -27,6 +28,7 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
   const [recordingUrl, setRecordingUrl] = useState("");
   const [recordingBlob, setRecordingBlob] = useState<Blob | null>(null);
   const [error, setError] = useState("");
+  const [errorLink, setErrorLink] = useState("");
 
   useEffect(() => () => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -101,10 +103,16 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
   };
 
   const authorizeYouTube = async () => {
-    await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: { redirectTo: window.location.href, scopes: YOUTUBE_UPLOAD_SCOPE },
-    });
+    try {
+      sessionStorage.setItem(YOUTUBE_AUTH_RETURN_KEY, "/roadmap");
+      await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: window.location.origin, scopes: YOUTUBE_UPLOAD_SCOPE },
+      });
+    } catch (cause) {
+      sessionStorage.removeItem(YOUTUBE_AUTH_RETURN_KEY);
+      throw cause;
+    }
   };
 
   const uploadAndEvaluate = async () => {
@@ -114,6 +122,7 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
     }
     setStatus("uploading");
     setError("");
+    setErrorLink("");
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const providerToken = session?.provider_token;
@@ -122,10 +131,11 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
         return;
       }
       const recordingBytes = await recordingBlob.arrayBuffer();
+      const contentType = (recordingBlob.type || "video/webm").split(";")[0];
       const response = await apiFetch("/api/roadmaps/youtube-upload", {
         method: "POST",
         headers: {
-          "Content-Type": recordingBlob.type || "video/webm",
+          "Content-Type": contentType,
           "X-Google-Provider-Token": providerToken,
           "X-Video-Title": encodeURIComponent(title.slice(0, 100)),
           "X-Video-Description": encodeURIComponent(description.slice(0, 5000)),
@@ -136,6 +146,12 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
       if (!response.ok) {
         if (payload?.details?.code === "YOUTUBE_AUTH_REQUIRED") {
           await authorizeYouTube();
+          return;
+        }
+        if (payload?.details?.code === "YOUTUBE_API_DISABLED") {
+          setError(payload?.error || "YouTube Data API v3 is disabled for the app's Google Cloud project");
+          setErrorLink(payload?.details?.enableUrl || "");
+          setStatus("preview");
           return;
         }
         throw new Error(payload?.error || "The video could not be uploaded");
@@ -153,7 +169,7 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h4 className="font-black">Record your practice video</h4>
-          <p className="text-xs text-muted-foreground">Preview it first. If you approve it, it is uploaded unlisted and evaluated immediately.</p>
+          <p className="text-xs text-muted-foreground">Preview it first. If you approve it, it is uploaded publicly and evaluated immediately.</p>
         </div>
         {status === "recording" && <span className="font-black text-red-700">Recording {recordingSeconds}s</span>}
       </div>
@@ -173,9 +189,12 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
           <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={retake}>Record again</Button>
         </div>
       </div>}
-      {status === "uploading" && <p className="font-bold">Uploading your unlisted YouTube video…</p>}
+      {status === "uploading" && <p className="font-bold">Uploading your public YouTube video…</p>}
       {status === "uploaded" && <p className="font-bold text-green-700">Video uploaded. AI evaluation is running…</p>}
-      {error && <p className="text-sm font-bold text-red-700" role="alert">{error}</p>}
+      {error && <p className="text-sm font-bold text-red-700" role="alert">
+        {error}
+        {errorLink && <> <a className="underline" href={errorLink} target="_blank" rel="noreferrer">Enable YouTube Data API v3</a></>}
+      </p>}
     </div>
   );
 }

@@ -156,6 +156,16 @@ const isSafeYouTubeUrl = (value) => {
   } catch { return false; }
 };
 
+function logYouTubeUploadError(error, context = {}) {
+  const details = error instanceof HttpError ? error.details : undefined;
+  console.error('[youtube-upload] Upload failed', {
+    ...context,
+    error: error instanceof Error ? error.message : String(error),
+    status: error instanceof HttpError ? error.status : undefined,
+    details,
+  });
+}
+
 async function reserveGeneration(userId) {
   const client = await pgPool.connect();
   try {
@@ -219,6 +229,7 @@ function assertEditableRoadmap(baseline, edited) {
 
 export function registerRoadmapRoutes(app) {
   app.post('/api/roadmaps/youtube-upload', handle(async (req, res) => {
+    try {
       const providerToken = typeof req.headers['x-google-provider-token'] === 'string'
         ? req.headers['x-google-provider-token'].trim()
         : '';
@@ -245,7 +256,7 @@ export function registerRoadmapRoutes(app) {
 
       const metadata = JSON.stringify({
         snippet: { title, description, categoryId: '27' },
-        status: { privacyStatus: 'unlisted', selfDeclaredMadeForKids: false },
+        status: { privacyStatus: 'public', selfDeclaredMadeForKids: false },
       });
       const initiate = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', {
         method: 'POST',
@@ -260,6 +271,14 @@ export function registerRoadmapRoutes(app) {
       if (!initiate.ok) {
         const details = await initiate.text().catch(() => '');
         if (initiate.status === 401 || initiate.status === 403) {
+          if (/youtube data api v3.*not been used|youtube.*api.*is disabled/i.test(details)) {
+            throw new HttpError(503, 'YouTube Data API v3 is disabled for the Google Cloud project used by this app', {
+              code: 'YOUTUBE_API_DISABLED',
+              projectId: details.match(/project (\d+)/i)?.[1] || null,
+              enableUrl: `https://console.developers.google.com/apis/api/youtube.googleapis.com/overview?project=${details.match(/project (\d+)/i)?.[1] || ''}`,
+              details: details.slice(0, 500),
+            });
+          }
           throw new HttpError(403, 'Google authorization for YouTube upload is missing or expired', {
             code: 'YOUTUBE_AUTH_REQUIRED', details: details.slice(0, 500),
           });
@@ -280,6 +299,12 @@ export function registerRoadmapRoutes(app) {
       });
       if (!upload.ok) {
         const details = await upload.text().catch(() => '');
+        console.error('[youtube-upload] YouTube upload request failed', {
+          status: upload.status,
+          contentType,
+          bytes: req.body.length,
+          details: details.slice(0, 500),
+        });
         throw new HttpError(502, `YouTube upload failed (HTTP ${upload.status})`, details.slice(0, 500));
       }
       const uploaded = await upload.json();
@@ -287,8 +312,17 @@ export function registerRoadmapRoutes(app) {
       res.status(201).json({
         videoId: uploaded.id,
         videoUrl: `https://www.youtube.com/watch?v=${uploaded.id}`,
-        privacyStatus: 'unlisted',
+        privacyStatus: 'public',
       });
+    } catch (error) {
+      logYouTubeUploadError(error, {
+        contentType: String(req.headers['content-type'] || '').split(';')[0].trim(),
+        bytes: Buffer.isBuffer(req.body) ? req.body.length : 0,
+        hasProviderToken: typeof req.headers['x-google-provider-token'] === 'string'
+          && req.headers['x-google-provider-token'].trim().length > 0,
+      });
+      throw error;
+    }
     }),
   );
 

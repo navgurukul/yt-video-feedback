@@ -17,6 +17,7 @@ import { supabase } from "@/integrations/supabase/client";
 import AuthGate from "@/components/AuthGate";
 
 const queryClient = new QueryClient();
+const YOUTUBE_AUTH_RETURN_KEY = "youtube_upload_return_to";
 
 // Create context for API key
 export const ApiKeyContext = createContext<{
@@ -61,6 +62,12 @@ const App = () => {
           window.history.replaceState({}, document.title, clean);
         } catch {
           // Ignore URL cleanup failures; never log callback URLs because they may contain credentials.
+        }
+
+        const returnTo = sessionStorage.getItem(YOUTUBE_AUTH_RETURN_KEY);
+        sessionStorage.removeItem(YOUTUBE_AUTH_RETURN_KEY);
+        if (returnTo === "/roadmap") {
+          window.location.replace(`${window.location.origin}${returnTo}`);
         }
       })();
     }
