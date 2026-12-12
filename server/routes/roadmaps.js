@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { pgPool } from '../db.js';
 import { audit } from '../lib/audit.js';
 import { generateRoadmapJson } from '../lib/deepseek.js';
-import { resolveGeminiKey, runPrompt } from '../lib/gemini.js';
+import { GEMINI_MODELS, resolveGeminiKey, runPrompt } from '../lib/gemini.js';
 import { requireRole } from '../middleware/auth.js';
 import { handle, HttpError } from './admin.js';
 
@@ -156,6 +156,105 @@ const isSafeYouTubeUrl = (value) => {
   } catch { return false; }
 };
 
+const waitForRetry = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+async function evaluateRoadmapVideo({ activity, evidenceText, videoUrl, institutionId, suppliedGeminiKey }) {
+  if (!isSafeYouTubeUrl(videoUrl)) throw new HttpError(400, 'A valid HTTPS YouTube video URL is required');
+  const evaluationPrompt = JSON.stringify({
+    activity: {
+      title: activity.title,
+      objective: activity.objective,
+      lessonContent: activity.lessonContent,
+      practicePrompt: activity.practicePrompt,
+      instructions: activity.instructions,
+      passCriteria: activity.passCriteria,
+      passThreshold: activity.passThreshold,
+    },
+    learnerSubmission: evidenceText,
+    outputSchema: {
+      score: 'integer from 0 to 100',
+      passed: 'true when score meets the passThreshold',
+      feedback: 'specific explanation of demonstrated understanding and gaps',
+      improvementHints: ['actionable retry instructions based only on this activity'],
+    },
+  });
+  const gemini = await resolveGeminiKey(institutionId, suppliedGeminiKey || null);
+  if (!gemini.key) throw new HttpError(503, 'A Gemini API key is required to evaluate recorded videos');
+
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (const model of GEMINI_MODELS) {
+      try {
+        const result = await runPrompt({
+          apiKey: gemini.key,
+          model,
+          videoUrl,
+          promptText: `${VIDEO_EVALUATION_SYSTEM_PROMPT}\n\n${evaluationPrompt}`,
+          generationConfig: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: 'OBJECT',
+              required: ['score', 'passed', 'feedback', 'improvementHints'],
+              properties: {
+                score: { type: 'INTEGER', minimum: 0, maximum: 100 },
+                passed: { type: 'BOOLEAN' },
+                feedback: { type: 'STRING' },
+                improvementHints: { type: 'ARRAY', items: { type: 'STRING' } },
+              },
+            },
+          },
+        });
+        const evaluation = AttemptEvaluation.parse(result.parsed);
+        if (evaluation.passed !== (evaluation.score >= activity.passThreshold)) {
+          throw new HttpError(502, 'AI Learning Lab returned an inconsistent evaluation');
+        }
+        return evaluation;
+      } catch (error) {
+        lastError = error;
+        const message = error?.message || String(error);
+        const status = error?.status;
+        const permissionDenied = status === 403 || /PERMISSION_DENIED|permission denied/i.test(message);
+        const retryable = !permissionDenied && (status === 408 || status === 429 || status >= 500 ||
+          /not found|unavailable|unsupported|retired|deprecated|temporarily unavailable|overloaded|capacity/i.test(message));
+        if (permissionDenied) {
+          throw new HttpError(503, 'Gemini rejected the configured API key. Enable the Generative Language API and verify the key restrictions.', {
+            code: 'GEMINI_PERMISSION_DENIED',
+            enableUrl: 'https://console.cloud.google.com/apis/library/generativelanguage.googleapis.com',
+          });
+        }
+        if (!retryable) {
+          if (error instanceof z.ZodError) {
+            throw new HttpError(502, 'AI Learning Lab returned an unsupported evaluation',
+              error.issues.map((issue) => `${issue.path.join('.') || 'evaluation'}: ${issue.message}`));
+          }
+          if (error instanceof HttpError) throw error;
+          throw new HttpError(502, 'AI Learning Lab could not evaluate this attempt');
+        }
+        console.warn('[roadmap-video-evaluation] Gemini attempt failed', {
+          attempt: attempt + 1,
+          model,
+          status,
+          error: message,
+          keySource: gemini.source || 'unknown',
+        });
+      }
+    }
+    if (attempt < 2) await waitForRetry(attempt === 0 ? 2000 : 4000);
+  }
+
+  const finalMessage = lastError?.message || String(lastError || 'Unknown Gemini error');
+  if (lastError?.status === 403 || /PERMISSION_DENIED|permission denied/i.test(finalMessage)) {
+    throw new HttpError(503, 'Gemini rejected the configured API key. Enable the Generative Language API and verify the key restrictions.', {
+      code: 'GEMINI_PERMISSION_DENIED',
+      enableUrl: 'https://console.cloud.google.com/apis/library/generativelanguage.googleapis.com',
+    });
+  }
+  throw new HttpError(503, 'Gemini could not evaluate the uploaded video after multiple attempts. Wait for YouTube processing to finish and try again.', {
+    code: 'VIDEO_EVALUATION_RETRY_LATER',
+    details: finalMessage.slice(0, 500),
+  });
+}
+
 function logYouTubeUploadError(error, context = {}) {
   const details = error instanceof HttpError ? error.details : undefined;
   console.error('[youtube-upload] Upload failed', {
@@ -228,6 +327,31 @@ function assertEditableRoadmap(baseline, edited) {
 }
 
 export function registerRoadmapRoutes(app) {
+  app.post('/api/roadmaps/:id/milestones/:milestoneId/activities/:activityId/youtube-evaluate', handle(async (req, res) => {
+    const id = uuid.parse(req.params.id);
+    const milestoneId = z.string().min(1).max(80).parse(req.params.milestoneId);
+    const activityId = z.string().min(1).max(80).parse(req.params.activityId);
+    const body = z.object({
+      videoUrl: z.string().url().max(2000),
+      evidenceText: z.string().trim().min(10).max(4000),
+      apiKey: z.string().trim().min(1).max(500).optional(),
+    }).strict().parse(req.body);
+    const roadmap = await ownedRoadmap(req.user.id, id);
+    const activity = roadmap.current_roadmap.milestones
+      .find((item) => item.id === milestoneId)?.activities
+      .find((item) => item.id === activityId);
+    if (!activity) throw new HttpError(404, 'Activity not found');
+    if (activity.tool !== 'self_practice') throw new HttpError(409, 'This activity does not accept recorded video evidence');
+    const evaluation = await evaluateRoadmapVideo({
+      activity,
+      evidenceText: body.evidenceText,
+      videoUrl: body.videoUrl,
+      institutionId: req.tenant?.institutionId,
+      suppliedGeminiKey: body.apiKey,
+    });
+    res.json({ success: true, evaluation });
+  }));
+
   app.post('/api/roadmaps/youtube-upload', handle(async (req, res) => {
     try {
       const providerToken = typeof req.headers['x-google-provider-token'] === 'string'
@@ -270,6 +394,11 @@ export function registerRoadmapRoutes(app) {
       });
       if (!initiate.ok) {
         const details = await initiate.text().catch(() => '');
+        if (/uploadLimitExceeded|exceeded the number of videos they may upload/i.test(details)) {
+          throw new HttpError(429, 'This YouTube channel has reached its upload limit. Use an existing public YouTube URL or try again after the quota resets.', {
+            code: 'YOUTUBE_UPLOAD_LIMIT_REACHED', details: details.slice(0, 500),
+          });
+        }
         if (initiate.status === 401 || initiate.status === 403) {
           if (/youtube data api v3.*not been used|youtube.*api.*is disabled/i.test(details)) {
             throw new HttpError(503, 'YouTube Data API v3 is disabled for the Google Cloud project used by this app', {
@@ -771,6 +900,7 @@ export function registerRoadmapRoutes(app) {
       evidenceUrl: z.string().url().max(2000).optional(),
       evaluationRef: EvaluationRef.optional(),
       trustedReceiptIds: z.array(uuid).min(1).max(4).optional(),
+      apiKey: z.string().trim().min(1).max(500).optional(),
     }).strict().parse(req.body);
     if (body.evidenceUrl && new URL(body.evidenceUrl).protocol !== 'https:') throw new HttpError(400, 'Evidence links must use HTTPS');
 
@@ -862,37 +992,31 @@ export function registerRoadmapRoutes(app) {
             improvementHints: ['actionable retry instructions based only on this activity'],
           },
         });
-        try {
-          if (body.evidenceUrl) {
-            const suppliedGeminiKey = typeof req.headers['x-gemini-api-key'] === 'string'
-              ? req.headers['x-gemini-api-key'].trim() : '';
-            const gemini = await resolveGeminiKey(req.tenant?.institutionId, suppliedGeminiKey || null);
-            if (!gemini.key) throw new HttpError(503, 'A Gemini API key is required to evaluate recorded videos');
-            const videoPrompt = `${VIDEO_EVALUATION_SYSTEM_PROMPT}\n\n${evaluationPrompt}`;
-            const result = await runPrompt({
-              apiKey: gemini.key,
-              model: 'gemini-3.5-flash-lite',
-              videoUrl: body.evidenceUrl,
-              promptText: videoPrompt,
-              generationConfig: { responseMimeType: 'application/json' },
-            });
-            evaluation = AttemptEvaluation.parse(result.parsed);
-          } else {
+        if (body.evidenceUrl) {
+          evaluation = await evaluateRoadmapVideo({
+            activity,
+            evidenceText: body.evidenceText,
+            videoUrl: body.evidenceUrl,
+            institutionId: req.tenant?.institutionId,
+            suppliedGeminiKey: body.apiKey,
+          });
+        } else {
+          try {
             evaluation = AttemptEvaluation.parse(await generateRoadmapJson({
               systemPrompt: ATTEMPT_EVALUATION_SYSTEM_PROMPT,
               userPrompt: evaluationPrompt,
             }));
+          } catch (error) {
+            if (error instanceof z.ZodError) {
+              throw new HttpError(502, 'AI Learning Lab returned an unsupported evaluation',
+                error.issues.map((issue) => `${issue.path.join('.') || 'evaluation'}: ${issue.message}`));
+            }
+            if (error.status) throw error;
+            throw new HttpError(502, 'AI Learning Lab could not evaluate this attempt');
           }
-        } catch (error) {
-          if (error instanceof z.ZodError) {
-            throw new HttpError(502, 'AI Learning Lab returned an unsupported evaluation',
-              error.issues.map((issue) => `${issue.path.join('.') || 'evaluation'}: ${issue.message}`));
+          if (evaluation.passed !== (evaluation.score >= activity.passThreshold)) {
+            throw new HttpError(502, 'AI Learning Lab returned an inconsistent evaluation');
           }
-          if (error.status) throw error;
-          throw new HttpError(502, 'AI Learning Lab could not evaluate this attempt');
-        }
-        if (evaluation.passed !== (evaluation.score >= activity.passThreshold)) {
-          throw new HttpError(502, 'AI Learning Lab returned an inconsistent evaluation');
         }
       }
 

@@ -95,7 +95,7 @@ if (GEMINI_KEY) {
     console.log('GEMINI_KEY loaded (length):', GEMINI_KEY.length || 'unknown');
   }
 } else {
-  console.log('GEMINI_KEY not provided in environment');
+  console.log('GEMINI_API_KEY server fallback not configured; institution or user-provided keys can still be used');
 }
 
 app.post('/evaluate', async (req, res) => {

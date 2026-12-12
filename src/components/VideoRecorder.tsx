@@ -154,6 +154,11 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
           setStatus("preview");
           return;
         }
+        if (payload?.details?.code === "YOUTUBE_UPLOAD_LIMIT_REACHED") {
+          setError(payload?.error || "This YouTube channel has reached its upload limit. Use an existing public YouTube URL or try again later.");
+          setStatus("preview");
+          return;
+        }
         throw new Error(payload?.error || "The video could not be uploaded");
       }
       setStatus("uploaded");
@@ -193,7 +198,7 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
       {status === "uploaded" && <p className="font-bold text-green-700">Video uploaded. AI evaluation is running…</p>}
       {error && <p className="text-sm font-bold text-red-700" role="alert">
         {error}
-        {errorLink && <> <a className="underline" href={errorLink} target="_blank" rel="noreferrer">Enable YouTube Data API v3</a></>}
+        {errorLink && <> <a className="underline" href={errorLink} target="_blank" rel="noreferrer">Enable the required Google API</a></>}
       </p>}
     </div>
   );

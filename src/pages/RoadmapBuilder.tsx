@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useContext, useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { Header } from "@/components/Header";
 import { Footer } from "@/components/Footer";
@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { VideoRecorder } from "@/components/VideoRecorder";
+import { ApiKeyContext } from "@/App";
 import { apiFetch } from "@/lib/api";
 import { Field, Notice, SectionTitle, selectClass, textareaClass } from "./admin/ui";
 
@@ -108,13 +109,24 @@ async function requestJson<T>(path: string, method = "GET", body?: unknown, head
   const payload = response.status === 204 ? null : await response.json().catch(() => null);
   if (!response.ok) {
     const details = Array.isArray(payload?.details) ? `\n${payload.details.join("\n")}` : "";
-    throw new Error(`${payload?.error || payload?.message || `Request failed (${response.status})`}${details}`);
+    throw new ApiRequestError(
+      `${payload?.error || payload?.message || `Request failed (${response.status})`}${details}`,
+      payload?.details?.enableUrl,
+    );
   }
   return payload as T;
 }
 
+class ApiRequestError extends Error {
+  constructor(message: string, readonly enableUrl?: string) {
+    super(message);
+    this.name = "ApiRequestError";
+  }
+}
+
 export default function RoadmapBuilder() {
   const location = useLocation();
+  const { apiKey } = useContext(ApiKeyContext);
   const routeEvaluationRef = (location.state as { evaluationRef?: EvaluationReference } | null)?.evaluationRef;
   const routeTrustedReceipts = (location.state as { trustedEvaluationReceiptIds?: string[] } | null)?.trustedEvaluationReceiptIds ?? [];
   const [form, setForm] = useState(import.meta.env.DEV ? developmentForm : initialForm);
@@ -133,6 +145,7 @@ export default function RoadmapBuilder() {
   const [trustedReceiptIds, setTrustedReceiptIds] = useState<string[]>(routeTrustedReceipts);
   const [disclaimer, setDisclaimer] = useState("");
   const [error, setError] = useState("");
+  const [errorLink, setErrorLink] = useState("");
   const [busy, setBusy] = useState(false);
 
   const refreshSaved = async () => {
@@ -173,7 +186,7 @@ export default function RoadmapBuilder() {
 
   const saveProfile = async () => {
     if (!form.profileName.trim() || !form.name.trim()) return;
-    setBusy(true); setError("");
+    setBusy(true); setError(""); setErrorLink("");
     try {
       await requestJson("/api/roadmaps/profiles", "POST", {
         profileName: form.profileName.trim(),
@@ -364,19 +377,22 @@ export default function RoadmapBuilder() {
     const evidenceUrl = uploadedVideoUrl || evidence?.evidenceUrl.trim() || "";
     setBusy(true); setError("");
     try {
-      const geminiKey = localStorage.getItem("gemini_api_key")?.trim();
       await requestJson(`/api/roadmaps/${roadmapId}/milestones/${encodeURIComponent(milestoneId)}/activities/${encodeURIComponent(activityId)}/attempts`, "POST", {
         evidenceText, ...(evidenceUrl ? { evidenceUrl } : {}),
+        ...(apiKey ? { apiKey } : {}),
         ...(trustedReceiptIds.length ? { trustedReceiptIds } : {}),
         ...(evaluationRefType && Number.isInteger(Number(evaluationRefId)) && Number(evaluationRefId) > 0
           ? { evaluationRef: { type: evaluationRefType, id: Number(evaluationRefId) } }
           : {}),
-      }, geminiKey ? { "X-Gemini-Api-Key": geminiKey } : undefined);
+      });
       setEvidenceDrafts((current) => ({ ...current, [key]: { evidenceText: "", evidenceUrl: "" } }));
       setTrustedReceiptIds([]);
       setEvaluationRefType(""); setEvaluationRefId("");
       await refreshProgress();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not submit attempt"); }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not submit attempt");
+      setErrorLink(cause instanceof ApiRequestError ? cause.enableUrl || "" : "");
+    }
     finally { setBusy(false); }
   };
 
@@ -403,7 +419,10 @@ export default function RoadmapBuilder() {
           <p className="mt-2 text-lg font-bold text-muted-foreground">Your companion for turning goals into measurable progress</p>
           <p className="mt-1 text-sm text-muted-foreground">Describe your current situation and your goal to get a first practice roadmap.</p>
         </div>
-        <Notice kind="error">{error}</Notice>
+        <Notice kind="error">
+          {error}
+          {errorLink && <> <a className="underline" href={errorLink} target="_blank" rel="noreferrer">Enable the required Google API</a></>}
+        </Notice>
         <Card className="p-5 space-y-3">
           <h2 className="font-black uppercase">Who is this goal for?</h2>
           <p className="text-sm text-muted-foreground">Choose a goal type. You can create separate plans for yourself or people you support.</p>
@@ -660,7 +679,7 @@ export default function RoadmapBuilder() {
                             <h4 className="font-black">AI Learning Lab evaluation</h4>
                             <p className="text-sm text-muted-foreground">Complete the lesson and practice task above. Submit your answer here for immediate evaluation. If it does not meet the threshold, revise it and submit again.</p>
                             <textarea className={textareaClass} rows={5} minLength={10} maxLength={4000} value={evidence.evidenceText} onChange={(event) => setEvidenceDrafts({ ...evidenceDrafts, [key]: { ...evidence, evidenceText: event.target.value } })} placeholder="Write your completed practice task here. Do not include passwords or sensitive personal information." />
-                            {activity.tool !== "self_practice" && <Input type="url" value={evidence.evidenceUrl} onChange={(event) => setEvidenceDrafts({ ...evidenceDrafts, [key]: { ...evidence, evidenceUrl: event.target.value } })} placeholder="Optional HTTPS link to your YouTube video" />}
+                            <Input type="url" value={evidence.evidenceUrl} onChange={(event) => setEvidenceDrafts({ ...evidenceDrafts, [key]: { ...evidence, evidenceUrl: event.target.value } })} placeholder="Optional HTTPS link to an existing public YouTube video" />
                             <div className="grid gap-2 sm:grid-cols-[1fr_1fr]">
                               <select className={selectClass} value={evaluationRefType} onChange={(event) => setEvaluationRefType(event.target.value as EvaluationReference["type"] | "")}>
                                 <option value="">No saved analyzer evaluation</option>
