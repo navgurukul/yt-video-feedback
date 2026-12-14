@@ -3,11 +3,21 @@ import { supabase } from "@/integrations/supabase/client";
 import { apiFetch } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 
+export interface VideoEvaluationOutcome {
+  status: "passed" | "needs_work" | "failed";
+  score?: number;
+  message?: string;
+}
+
 interface VideoRecorderProps {
   title: string;
   description: string;
   disabled?: boolean;
-  onUploaded: (videoUrl: string, videoId: string) => void;
+  onUploaded: (
+    videoUrl: string,
+    videoId: string,
+    onEvaluationStatus: (status: string) => void,
+  ) => Promise<VideoEvaluationOutcome>;
 }
 
 const YOUTUBE_UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload";
@@ -23,12 +33,14 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const previewUrlRef = useRef("");
-  const [status, setStatus] = useState<"idle" | "recording" | "preview" | "uploading" | "uploaded">("idle");
+  const [status, setStatus] = useState<"idle" | "recording" | "preview" | "uploading" | "waiting" | "uploaded" | "passed" | "needs_work" | "failed">("idle");
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [recordingUrl, setRecordingUrl] = useState("");
   const [recordingBlob, setRecordingBlob] = useState<Blob | null>(null);
+  const [uploadedVideo, setUploadedVideo] = useState<{ videoUrl: string; videoId: string } | null>(null);
   const [error, setError] = useState("");
   const [errorLink, setErrorLink] = useState("");
+  const [evaluationStatus, setEvaluationStatus] = useState("");
 
   useEffect(() => () => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -97,9 +109,33 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
     previewUrlRef.current = "";
     setRecordingUrl("");
     setRecordingBlob(null);
+    setUploadedVideo(null);
     setRecordingSeconds(0);
     setError("");
     setStatus("idle");
+  };
+
+  const evaluateUploadedVideo = async (videoUrl: string, videoId: string) => {
+    setStatus("uploaded");
+    setEvaluationStatus("Starting Gemini evaluation...");
+    try {
+      const outcome = await onUploaded(videoUrl, videoId, setEvaluationStatus);
+      if (outcome.status === "failed") {
+        setEvaluationStatus(outcome.message || "The video evaluation failed. Please try again.");
+        setStatus("failed");
+        return;
+      }
+      setEvaluationStatus(`${outcome.status === "passed" ? "Passed" : "Needs work"}${outcome.score === undefined ? "" : ` · ${outcome.score}/100`}`);
+      setStatus(outcome.status);
+    } catch (cause) {
+      setEvaluationStatus(cause instanceof Error ? cause.message : "The video evaluation failed. Please try again.");
+      setStatus("failed");
+    }
+  };
+
+  const retryEvaluation = async () => {
+    if (!uploadedVideo) return;
+    await evaluateUploadedVideo(uploadedVideo.videoUrl, uploadedVideo.videoId);
   };
 
   const authorizeYouTube = async () => {
@@ -123,6 +159,7 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
     setStatus("uploading");
     setError("");
     setErrorLink("");
+    setEvaluationStatus("");
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const providerToken = session?.provider_token;
@@ -161,10 +198,14 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
         }
         throw new Error(payload?.error || "The video could not be uploaded");
       }
-      setStatus("uploaded");
-      onUploaded(payload.videoUrl, payload.videoId);
+      const video = { videoUrl: payload.videoUrl as string, videoId: payload.videoId as string };
+      setUploadedVideo(video);
+      setStatus("waiting");
+      await new Promise((resolve) => window.setTimeout(resolve, 30_000));
+      await evaluateUploadedVideo(video.videoUrl, video.videoId);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The video could not be uploaded");
+      const message = cause instanceof Error ? cause.message : "The video evaluation failed. Please try again.";
+      setError(message);
       setStatus("preview");
     }
   };
@@ -195,7 +236,23 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
         </div>
       </div>}
       {status === "uploading" && <p className="font-bold">Uploading your public YouTube video…</p>}
+      {status === "waiting" && <p className="font-bold">Video uploaded. Waiting 30 seconds for YouTube processing before evaluation…</p>}
       {status === "uploaded" && <p className="font-bold text-green-700">Video uploaded. AI evaluation is running…</p>}
+      {status === "passed" && <p className="font-bold text-green-700" role="status">Video evaluation passed{evaluationStatus ? ` · ${evaluationStatus}` : ""}</p>}
+      {status === "needs_work" && <p className="font-bold text-amber-700" role="status">Video evaluation needs work{evaluationStatus ? ` · ${evaluationStatus}` : ""}</p>}
+      {status === "failed" && <p className="text-sm font-bold text-red-700" role="alert">Video evaluation failed: {evaluationStatus}</p>}
+      {status === "uploaded" && evaluationStatus && <p className="text-sm text-muted-foreground" aria-live="polite">{evaluationStatus}</p>}
+      {status === "failed" && uploadedVideo && <div className="space-y-2">
+        <iframe
+          className="aspect-video w-full border-2 border-foreground"
+          src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(uploadedVideo.videoId)}`}
+          title="Uploaded Goal Achiever practice video"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          referrerPolicy="strict-origin-when-cross-origin"
+          allowFullScreen
+        />
+        <Button type="button" size="sm" disabled={disabled} onClick={() => void retryEvaluation()}>Evaluate uploaded video again</Button>
+      </div>}
       {error && <p className="text-sm font-bold text-red-700" role="alert">
         {error}
         {errorLink && <> <a className="underline" href={errorLink} target="_blank" rel="noreferrer">Enable the required Google API</a></>}

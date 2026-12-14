@@ -140,7 +140,7 @@ app.post('/evaluate', async (req, res) => {
     
     // Use API key from request body if provided, otherwise fall back to environment variable
     // Institution key (encrypted in DB) → key the user entered → server env key
-    const { key: effectiveApiKey } = await resolveGeminiKey(req.tenant.institutionId, apiKey);
+    const { key: effectiveApiKey, source: geminiKeySource } = await resolveGeminiKey(req.tenant.institutionId, apiKey);
     
     if (!effectiveApiKey) return res.status(500).json({ error: 'GEMINI_API_KEY not configured and not provided in request' });
 
@@ -305,6 +305,7 @@ ${customPrompt}
         text: fullResponse, 
         parsed,
         metrics,
+        gemini_key_source: geminiKeySource,
         evaluation_config: evaluationConfig,
         trusted_evaluation_receipt_id: trustedEvaluationReceiptId,
         error: null
@@ -412,6 +413,7 @@ ${customPrompt}
           status_code: statusCode,
           error_code: errorCode,
           model,
+          key_source: geminiKeySource,
           stacktrace: error.stack || 'No stack trace available'
         }
       });

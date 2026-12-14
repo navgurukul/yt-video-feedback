@@ -12,6 +12,7 @@ import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { test as db, closeAll } from './db.js';
+import { resolveGeminiKey } from '../../lib/gemini.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.resolve(__dirname, '../..');
@@ -81,10 +82,22 @@ try {
 
   const publicUserIds = [stubUserId(publicLearner), stubUserId(otherPublicLearner)];
   await db.query('DELETE FROM learner_roadmaps WHERE user_id = ANY($1::uuid[])', [publicUserIds]);
+  const publicVideoRoadmap = {
+    milestones: [{
+      id: 'M1', title: 'Practice', outcome: 'Explain the practice topic', required: true,
+      competencies: ['Clear explanation'],
+      activities: [{
+        id: 'M1A1', title: 'Video practice', tool: 'self_practice', objective: 'Explain the topic clearly',
+        lessonContent: 'A short practice lesson', practicePrompt: 'Explain one idea', instructions: ['Record an explanation'],
+        evidence: 'A public YouTube video', passCriteria: 'Clear and accurate explanation', passThreshold: 70,
+      }],
+    }],
+  };
   const publicRoadmap = (await db.query(
     `INSERT INTO learner_roadmaps (user_id, institution_id, target_role, learner_context, generated_roadmap, current_roadmap)
-     VALUES ($1, NULL, 'Public test roadmap', '{}'::jsonb, '{"milestones":[]}'::jsonb, '{"milestones":[]}'::jsonb)
-     RETURNING id`, [publicUserIds[0]])).rows[0].id;
+     VALUES ($1, NULL, 'Public test roadmap', '{}'::jsonb, $2::jsonb, $2::jsonb)
+     RETURNING id`, [publicUserIds[0], JSON.stringify(publicVideoRoadmap)])).rows[0].id;
+  await db.query('INSERT INTO roadmap_milestone_progress (roadmap_id, milestone_id) VALUES ($1, $2)', [publicRoadmap, 'M1']);
   const otherPublicRoadmap = (await db.query(
     `INSERT INTO learner_roadmaps (user_id, institution_id, target_role, learner_context, generated_roadmap, current_roadmap)
      VALUES ($1, NULL, 'Other public test roadmap', '{}'::jsonb, '{"milestones":[]}'::jsonb, '{"milestones":[]}'::jsonb)
@@ -94,7 +107,12 @@ try {
   await new Promise((r) => stub.listen(3998, '127.0.0.1', r));
   server = spawn(process.execPath, ['index.js'], {
     cwd: SERVER_DIR,
-    env: { ...process.env, DB_TARGET: 'test', PORT: '3999', SUPABASE_URL: 'http://127.0.0.1:3998', SUPABASE_ANON_KEY: 'stub' },
+    env: {
+      ...process.env,
+      DB_TARGET: 'test', PORT: '3999',
+      SUPABASE_URL: 'http://127.0.0.1:3998', SUPABASE_ANON_KEY: 'stub',
+      GEMINI_API_KEY: '', VITE_GEMINI_API_KEY: '',
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -108,6 +126,10 @@ try {
   check(/target=test database=/.test(log), 'API started against the TEST database');
 
   // ---- tests ---------------------------------------------------------------------
+  const suppliedGeminiKey = await resolveGeminiKey(null, 'frontend-test-key');
+  check(suppliedGeminiKey.key === 'frontend-test-key' && suppliedGeminiKey.source === 'user',
+    'explicit frontend Gemini key is selected for public learners');
+
   check((await call('GET', '/health')).status === 200, '/health is public');
   check((await call('GET', '/concept-history')).status === 401, 'no token → 401');
   check((await fetch(API + '/concept-history', { headers: { authorization: 'Bearer garbage' } })).status === 401, 'invalid token → 401');
@@ -170,6 +192,25 @@ try {
   check((await call('POST', `/api/roadmaps/${publicRoadmap}/attempts/${stubUserId('attempt@unknown-roadmap.test')}/review`, publicLearner,
     { body: { score: 100, feedback: 'test' } })).status === 403,
     'public learner cannot submit evaluator scores');
+
+  r = await call('POST', `/api/roadmaps/${publicRoadmap}/milestones/M1/activities/M1A1/attempts`, publicLearner, {
+    body: {
+      evidenceText: 'I recorded a video explanation of the practice topic.',
+      evidenceUrl: 'https://youtu.be/Hp8dD9X9h1s',
+      trustedReceiptIds: [stubUserId('receipt@unknown-roadmap.test')],
+    },
+  });
+  check(r.status === 400 && r.json?.details?.code === 'INSTITUTION_LINKS_NOT_ALLOWED_FOR_SELF_PRACTICE',
+    'public self-practice attempts reject institution-only analyzer receipts clearly');
+
+  r = await call('POST', `/api/roadmaps/${publicRoadmap}/milestones/M1/activities/M1A1/attempts`, publicLearner, {
+    body: {
+      evidenceText: 'I recorded a video explanation of the practice topic.',
+      evidenceUrl: 'https://youtu.be/Hp8dD9X9h1s',
+    },
+  });
+  check(r.status === 503 && r.json?.details?.code === 'GEMINI_KEY_MISSING',
+    'video attempt returns a structured missing-key diagnostic without calling Gemini');
 
   const underageProfile = {
     profileName: 'Underage public profile', relationship: 'self',

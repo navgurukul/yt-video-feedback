@@ -67,6 +67,22 @@ const evaluateWithModelFallback = async (
         data = await response.json();
         lastResponse = response;
         lastData = data;
+        const evaluationType = payload.evaluationType || payload.evaluationKind || "unknown";
+        if (response.ok) {
+          console.info("[VideoAnalyzer] Gemini evaluation succeeded", {
+            evaluationType,
+            model,
+            keySource: data?.gemini_key_source || "unknown",
+          });
+        } else {
+          console.error("[VideoAnalyzer] Gemini evaluation failed", {
+            evaluationType,
+            model,
+            status: response.status,
+            code: data?.error?.error_code || data?.error?.type || "unknown",
+            keySource: data?.error?.key_source || "unknown",
+          });
+        }
       } catch (requestError) {
         lastResponse = new Response(null, { status: 503, statusText: 'Service Unavailable' });
         lastData = {

@@ -5,7 +5,7 @@ import { Footer } from "@/components/Footer";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { VideoRecorder } from "@/components/VideoRecorder";
+import { VideoRecorder, type VideoEvaluationOutcome } from "@/components/VideoRecorder";
 import { ApiKeyContext } from "@/App";
 import { supabase } from "@/integrations/supabase/client";
 import { apiFetch } from "@/lib/api";
@@ -117,17 +117,37 @@ async function requestJson<T>(path: string, method = "GET", body?: unknown, head
   });
   const payload = response.status === 204 ? null : await response.json().catch(() => null);
   if (!response.ok) {
-    const details = Array.isArray(payload?.details) ? `\n${payload.details.join("\n")}` : "";
+    const validationDetails = Array.isArray(payload?.details) ? `\n${payload.details.join("\n")}` : "";
+    const responseDetails = payload?.details && typeof payload.details === "object" && !Array.isArray(payload.details)
+      ? payload.details
+      : {};
     throw new ApiRequestError(
-      `${payload?.error || payload?.message || `Request failed (${response.status})`}${details}`,
-      payload?.details?.enableUrl,
+      `${payload?.error || payload?.message || `Request failed (${response.status})`}${validationDetails}`,
+      response.status,
+      {
+        code: typeof responseDetails.code === "string" ? responseDetails.code : undefined,
+        keySource: typeof responseDetails.keySource === "string" ? responseDetails.keySource : undefined,
+        model: typeof responseDetails.model === "string" ? responseDetails.model : undefined,
+        upstreamStatus: typeof responseDetails.upstreamStatus === "number" ? responseDetails.upstreamStatus : undefined,
+        modelsTried: typeof responseDetails.modelsTried === "number" ? responseDetails.modelsTried : undefined,
+        enableUrl: typeof responseDetails.enableUrl === "string" ? responseDetails.enableUrl : undefined,
+      },
     );
   }
   return payload as T;
 }
 
+interface ApiErrorDetails {
+  code?: string;
+  keySource?: string;
+  model?: string;
+  upstreamStatus?: number;
+  modelsTried?: number;
+  enableUrl?: string;
+}
+
 class ApiRequestError extends Error {
-  constructor(message: string, readonly enableUrl?: string) {
+  constructor(message: string, readonly status: number, readonly details: ApiErrorDetails = {}) {
     super(message);
     this.name = "ApiRequestError";
   }
@@ -156,7 +176,7 @@ export default function RoadmapBuilder() {
   const [trustedReceiptIds, setTrustedReceiptIds] = useState<string[]>(routeTrustedReceipts);
   const [disclaimer, setDisclaimer] = useState("");
   const [error, setError] = useState("");
-  const [errorLink, setErrorLink] = useState("");
+  const [errorDetails, setErrorDetails] = useState<ApiErrorDetails & { status: number } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const refreshSaved = async () => {
@@ -254,7 +274,7 @@ export default function RoadmapBuilder() {
       setError("Public My Goal Achiever currently supports adult learners only; child profiles require a guardian-consent flow.");
       return;
     }
-    setBusy(true); setError(""); setErrorLink("");
+    setBusy(true); setError(""); setErrorDetails(null);
     try {
       await requestJson("/api/roadmaps/profiles", "POST", {
         profileName: form.profileName.trim(),
@@ -438,7 +458,7 @@ export default function RoadmapBuilder() {
 
   const resumeMilestone = async (milestoneId: string) => {
     if (!roadmapId) return;
-    setBusy(true); setError("");
+    setBusy(true); setError(""); setErrorDetails(null);
     try {
       await requestJson(`/api/roadmaps/${roadmapId}/milestones/${encodeURIComponent(milestoneId)}/skip`, "DELETE");
       await refreshProgress();
@@ -446,20 +466,46 @@ export default function RoadmapBuilder() {
     finally { setBusy(false); }
   };
 
-  const submitAttempt = async (milestoneId: string, activityId: string, uploadedVideoUrl?: string) => {
+  const submitAttempt = async (
+    milestoneId: string,
+    activityId: string,
+    uploadedVideoUrl?: string,
+    onEvaluationStatus?: (status: string) => void,
+  ): Promise<VideoEvaluationOutcome | undefined> => {
     if (!roadmapId) return;
     const key = `${milestoneId}:${activityId}`;
     const evidence = evidenceDrafts[key];
     const evidenceText = evidence?.evidenceText.trim() || (uploadedVideoUrl ? "Recorded a video demonstration for this activity." : "");
     if (!evidenceText) return;
     const evidenceUrl = uploadedVideoUrl || evidence?.evidenceUrl.trim() || "";
+    const activityTool = roadmap?.milestones
+      .find((milestone) => milestone.id === milestoneId)
+      ?.activities.find((activity) => activity.id === activityId)?.tool;
+    const institutionAnalyzerAttachment = activityTool !== "self_practice";
+    const progressId = uploadedVideoUrl && onEvaluationStatus ? crypto.randomUUID() : null;
+    let keepPollingProgress = Boolean(progressId);
+    let progressTimer: number | undefined;
+    const pollEvaluationProgress = async () => {
+      if (!progressId) return;
+      try {
+        const progressState = await requestJson<{ status: string }>(`/api/roadmaps/video-evaluation-progress/${progressId}`);
+        if (keepPollingProgress) onEvaluationStatus?.(progressState.status);
+      } catch {
+        // The attempt request can arrive before the first progress update is registered.
+      }
+      if (keepPollingProgress) {
+        progressTimer = window.setTimeout(() => void pollEvaluationProgress(), 1000);
+      }
+    };
+    if (progressId) void pollEvaluationProgress();
     setBusy(true); setError("");
     try {
-      await requestJson(`/api/roadmaps/${roadmapId}/milestones/${encodeURIComponent(milestoneId)}/activities/${encodeURIComponent(activityId)}/attempts`, "POST", {
+      const savedAttempt = await requestJson<ActivityAttempt>(`/api/roadmaps/${roadmapId}/milestones/${encodeURIComponent(milestoneId)}/activities/${encodeURIComponent(activityId)}/attempts`, "POST", {
         evidenceText, ...(evidenceUrl ? { evidenceUrl } : {}),
+        ...(progressId ? { progressId } : {}),
         ...(apiKey ? { apiKey } : {}),
-        ...(trustedReceiptIds.length ? { trustedReceiptIds } : {}),
-        ...(evaluationRefType && Number.isInteger(Number(evaluationRefId)) && Number(evaluationRefId) > 0
+        ...(institutionAnalyzerAttachment && trustedReceiptIds.length ? { trustedReceiptIds } : {}),
+        ...(institutionAnalyzerAttachment && evaluationRefType && Number.isInteger(Number(evaluationRefId)) && Number(evaluationRefId) > 0
           ? { evaluationRef: { type: evaluationRefType, id: Number(evaluationRefId) } }
           : {}),
       });
@@ -467,11 +513,31 @@ export default function RoadmapBuilder() {
       setTrustedReceiptIds([]);
       setEvaluationRefType(""); setEvaluationRefId("");
       await refreshProgress();
+      return {
+        status: savedAttempt.status === "passed" ? "passed" : "needs_work",
+        score: savedAttempt.score ?? undefined,
+      };
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not submit attempt");
-      setErrorLink(cause instanceof ApiRequestError ? cause.enableUrl || "" : "");
+      const diagnostics = cause instanceof ApiRequestError ? { status: cause.status, ...cause.details } : null;
+      setErrorDetails(diagnostics);
+      if (diagnostics) {
+        console.error("[My Goal Achiever] Video evaluation failed", {
+          status: diagnostics.status,
+          code: diagnostics.code || "unknown",
+          keySource: diagnostics.keySource || "unknown",
+          model: diagnostics.model || "unknown",
+          upstreamStatus: diagnostics.upstreamStatus || null,
+          modelsTried: diagnostics.modelsTried || null,
+        });
+      }
+      return { status: "failed", message: cause instanceof Error ? cause.message : "Could not submit attempt" };
     }
-    finally { setBusy(false); }
+    finally {
+      keepPollingProgress = false;
+      if (progressTimer !== undefined) window.clearTimeout(progressTimer);
+      setBusy(false);
+    }
   };
 
   const deleteRoadmap = async () => {
@@ -512,7 +578,14 @@ export default function RoadmapBuilder() {
         </p>}
         <Notice kind="error">
           {error}
-          {errorLink && <> <a className="underline" href={errorLink} target="_blank" rel="noreferrer">Enable the required Google API</a></>}
+          {errorDetails && <div className="mt-2 text-sm font-normal" role="status">
+            <p>Request status: {errorDetails.status}{errorDetails.upstreamStatus ? ` · Gemini status: ${errorDetails.upstreamStatus}` : ""}</p>
+            {errorDetails.code && <p>Diagnostic code: {errorDetails.code}</p>}
+            {errorDetails.keySource && <p>Key source: {errorDetails.keySource}</p>}
+            {errorDetails.model && <p>Model: {errorDetails.model}</p>}
+            {errorDetails.modelsTried && <p>Models tried: {errorDetails.modelsTried}</p>}
+            {errorDetails.enableUrl && <a className="font-bold underline" href={errorDetails.enableUrl} target="_blank" rel="noreferrer">Check Generative Language API access</a>}
+          </div>}
         </Notice>
         <Card className="p-5 space-y-3">
           <h2 className="font-black uppercase">Who is this goal for?</h2>
@@ -765,7 +838,11 @@ export default function RoadmapBuilder() {
                           title={`${activity.title} - ${form.name || "My Goal Achiever"}`}
                           description={`Practice evidence for ${activity.objective}`}
                           disabled={busy}
-                          onUploaded={(videoUrl) => void submitAttempt(milestone.id, activity.id, videoUrl)}
+                          onUploaded={async (videoUrl, _videoId, onEvaluationStatus) =>
+                            (await submitAttempt(milestone.id, activity.id, videoUrl, onEvaluationStatus)) ?? {
+                              status: "failed",
+                              message: "The evaluation could not be submitted.",
+                            }}
                         />}
                         {["youtube_feedback", "self_practice"].includes(activity.tool) && progressFor(milestone.id)?.status !== "skipped" && (
                           <div className="mt-3 space-y-2 rounded border-2 border-muted p-3">

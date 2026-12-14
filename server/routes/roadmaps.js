@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { pgPool } from '../db.js';
 import { audit } from '../lib/audit.js';
 import { generateRoadmapJson } from '../lib/deepseek.js';
-import { GEMINI_MODELS, resolveGeminiKey, runPrompt } from '../lib/gemini.js';
+import { GEMINI_MODELS, runPrompt } from '../lib/gemini.js';
 import { requireRole } from '../middleware/auth.js';
 import { handle, HttpError } from './admin.js';
 
@@ -165,8 +165,16 @@ const isSafeYouTubeUrl = (value) => {
 };
 
 const waitForRetry = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+const videoEvaluationProgress = new Map();
 
-async function evaluateRoadmapVideo({ activity, evidenceText, videoUrl, institutionId, suppliedGeminiKey }) {
+function registerVideoEvaluationProgress(progressId, userId) {
+  if (!progressId) return;
+  videoEvaluationProgress.set(progressId, { userId, status: 'Starting Gemini evaluation...' });
+  const cleanup = setTimeout(() => videoEvaluationProgress.delete(progressId), 5 * 60 * 1000);
+  cleanup.unref?.();
+}
+
+async function evaluateRoadmapVideo({ activity, evidenceText, videoUrl, suppliedGeminiKey, onModelStatus }) {
   if (!isSafeYouTubeUrl(videoUrl)) throw new HttpError(400, 'A valid HTTPS YouTube video URL is required');
   const evaluationPrompt = JSON.stringify({
     activity: {
@@ -186,16 +194,24 @@ async function evaluateRoadmapVideo({ activity, evidenceText, videoUrl, institut
       improvementHints: ['actionable retry instructions based only on this activity'],
     },
   });
-  const configuredGemini = await resolveGeminiKey(institutionId, null);
-  const gemini = configuredGemini.key
-    ? configuredGemini
-    : await resolveGeminiKey(institutionId, suppliedGeminiKey || null);
-  if (!gemini.key) throw new HttpError(503, 'A Gemini API key is required to evaluate recorded videos');
+  const suppliedKey = typeof suppliedGeminiKey === 'string' ? suppliedGeminiKey.trim() : '';
+  if (!suppliedKey) {
+    throw new HttpError(503, 'A Gemini API key is required to evaluate recorded videos', {
+      code: 'GEMINI_KEY_MISSING',
+      keySource: 'none',
+    });
+  }
+  const gemini = { key: suppliedKey, source: 'user' };
 
   let lastError = null;
+  let lastModel = null;
+  let modelsTried = 0;
   let activeGemini = gemini;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     for (const model of GEMINI_MODELS) {
+      lastModel = model;
+      modelsTried += 1;
+      onModelStatus?.(`Pass ${attempt + 1}/3: trying ${model}...`);
       try {
         const result = await runPrompt({
           apiKey: activeGemini.key,
@@ -220,6 +236,7 @@ async function evaluateRoadmapVideo({ activity, evidenceText, videoUrl, institut
         if (evaluation.passed !== (evaluation.score >= activity.passThreshold)) {
           throw new HttpError(502, 'AI Learning Lab returned an inconsistent evaluation');
         }
+        onModelStatus?.(`Using ${model} on pass ${attempt + 1}`);
         return evaluation;
       } catch (error) {
         lastError = error;
@@ -229,8 +246,20 @@ async function evaluateRoadmapVideo({ activity, evidenceText, videoUrl, institut
         const retryable = !permissionDenied && (status === 408 || status === 429 || status >= 500 ||
           /not found|unavailable|unsupported|retired|deprecated|temporarily unavailable|overloaded|capacity/i.test(message));
         if (permissionDenied) {
-          throw new HttpError(503, 'Gemini rejected the configured API key. Enable the Generative Language API and verify the key restrictions.', {
+          console.warn('[roadmap-video-evaluation] Gemini rejected the selected key', {
+            keySource: gemini.source || 'unknown',
+            model,
+            status: status || 403,
+            code: error?.code || 'PERMISSION_DENIED',
+          });
+          const message = gemini.source === 'user'
+            ? 'Gemini rejected your API key. It must allow Generative Language API requests from the server; check the key restrictions and API access.'
+            : 'Gemini rejected the configured API key. Check Generative Language API access and key restrictions.';
+          throw new HttpError(503, message, {
             code: 'GEMINI_PERMISSION_DENIED',
+            keySource: gemini.source || 'unknown',
+            model,
+            upstreamStatus: status || 403,
             enableUrl: 'https://console.cloud.google.com/apis/library/generativelanguage.googleapis.com',
           });
         }
@@ -249,21 +278,19 @@ async function evaluateRoadmapVideo({ activity, evidenceText, videoUrl, institut
           error: message,
           keySource: activeGemini.source || 'unknown',
         });
+        const nextModel = GEMINI_MODELS[GEMINI_MODELS.indexOf(model) + 1];
+        if (nextModel) onModelStatus?.(`${model} failed. Trying ${nextModel}...`);
       }
     }
     if (attempt < 2) await waitForRetry(attempt === 0 ? 2000 : 4000);
   }
 
-  const finalMessage = lastError?.message || String(lastError || 'Unknown Gemini error');
-  if (lastError?.status === 403 || /PERMISSION_DENIED|permission denied/i.test(finalMessage)) {
-    throw new HttpError(503, 'Gemini rejected the configured API key. Enable the Generative Language API and verify the key restrictions.', {
-      code: 'GEMINI_PERMISSION_DENIED',
-      enableUrl: 'https://console.cloud.google.com/apis/library/generativelanguage.googleapis.com',
-    });
-  }
   throw new HttpError(503, 'Gemini could not evaluate the uploaded video after multiple attempts. Wait for YouTube processing to finish and try again.', {
     code: 'VIDEO_EVALUATION_RETRY_LATER',
-    details: finalMessage.slice(0, 500),
+    keySource: activeGemini.source || 'unknown',
+    model: lastModel,
+    upstreamStatus: Number.isInteger(lastError?.status) ? lastError.status : null,
+    modelsTried,
   });
 }
 
@@ -339,6 +366,13 @@ function assertEditableRoadmap(baseline, edited) {
 }
 
 export function registerRoadmapRoutes(app) {
+  app.get('/api/roadmaps/video-evaluation-progress/:progressId', handle(async (req, res) => {
+    const progressId = uuid.parse(req.params.progressId);
+    const progress = videoEvaluationProgress.get(progressId);
+    if (!progress || progress.userId !== req.user.id) throw new HttpError(404, 'Video evaluation progress not found');
+    res.json({ status: progress.status });
+  }));
+
   app.post('/api/roadmaps/:id/milestones/:milestoneId/activities/:activityId/youtube-evaluate', handle(async (req, res) => {
     const id = uuid.parse(req.params.id);
     const milestoneId = z.string().min(1).max(80).parse(req.params.milestoneId);
@@ -358,7 +392,6 @@ export function registerRoadmapRoutes(app) {
       activity,
       evidenceText: body.evidenceText,
       videoUrl: body.videoUrl,
-      institutionId: req.tenant?.institutionId,
       suppliedGeminiKey: body.apiKey,
     });
     res.json({ success: true, evaluation });
@@ -919,8 +952,11 @@ export function registerRoadmapRoutes(app) {
       evaluationRef: EvaluationRef.optional(),
       trustedReceiptIds: z.array(uuid).min(1).max(4).optional(),
       apiKey: z.string().trim().min(1).max(500).optional(),
+      progressId: uuid.optional(),
     }).strict().parse(req.body);
-    if (body.evidenceUrl && new URL(body.evidenceUrl).protocol !== 'https:') throw new HttpError(400, 'Evidence links must use HTTPS');
+    if (body.evidenceUrl && new URL(body.evidenceUrl).protocol !== 'https:') {
+      throw new HttpError(400, 'Evidence links must use HTTPS', { code: 'INVALID_YOUTUBE_URL' });
+    }
 
     const client = await pgPool.connect();
     let attempt;
@@ -933,6 +969,11 @@ export function registerRoadmapRoutes(app) {
       if (!['youtube_feedback', 'self_practice'].includes(activity.tool)) throw new HttpError(409, 'This tool is not connected yet; evidence attempts are not available for it.');
       if (req.tenant?.isPublicLearner && activity.tool !== 'self_practice') {
         throw new HttpError(403, 'Public learner roadmaps accept self-practice evidence only');
+      }
+      if (activity.tool === 'self_practice' && (body.evaluationRef || body.trustedReceiptIds?.length)) {
+        throw new HttpError(400, 'Institution analyzer evaluations cannot be attached to public self-practice activities', {
+          code: 'INSTITUTION_LINKS_NOT_ALLOWED_FOR_SELF_PRACTICE',
+        });
       }
       let linkedEvaluation = null;
       if (body.evaluationRef) {
@@ -1011,12 +1052,16 @@ export function registerRoadmapRoutes(app) {
           },
         });
         if (body.evidenceUrl) {
+          registerVideoEvaluationProgress(body.progressId, req.user.id);
           evaluation = await evaluateRoadmapVideo({
             activity,
             evidenceText: body.evidenceText,
             videoUrl: body.evidenceUrl,
-            institutionId: req.tenant?.institutionId,
             suppliedGeminiKey: body.apiKey,
+            onModelStatus: (status) => {
+              const progressState = videoEvaluationProgress.get(body.progressId);
+              if (progressState && progressState.userId === req.user.id) progressState.status = status;
+            },
           });
         } else {
           try {
