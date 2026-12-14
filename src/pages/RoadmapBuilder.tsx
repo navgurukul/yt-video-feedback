@@ -5,6 +5,7 @@ import { Footer } from "@/components/Footer";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Trash2 } from "lucide-react";
 import { VideoRecorder, type VideoEvaluationOutcome } from "@/components/VideoRecorder";
 import { ApiKeyContext } from "@/App";
 import { supabase } from "@/integrations/supabase/client";
@@ -82,6 +83,30 @@ interface MilestoneProgress { milestone_id: string; status: string; skip_reason:
 interface EvaluationReference { type: "concept" | "project" | "custom"; id: number }
 interface TrustedEvaluationReceipt { id: string; kind: string; result: Record<string, unknown>; config: Record<string, unknown>; model: string | null; videoUrl: string }
 interface ActivityAttempt { id: string; milestone_id: string; activity_id: string; attempt_number: number; status: string; score: number | null; evidence_text: string; evidence_url: string | null; assessor_feedback: string | null; evaluationReference: EvaluationReference | null; trustedEvaluationResults: TrustedEvaluationReceipt[]; created_at: string }
+
+function youtubeVideoId(value: string | null) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    if (host === "youtu.be") return url.pathname.split("/").filter(Boolean)[0] ?? null;
+    if (!["youtube.com", "www.youtube.com", "m.youtube.com"].includes(host)) return null;
+    if (url.pathname === "/watch") return url.searchParams.get("v");
+    return url.pathname.match(/^\/(?:embed|shorts|live)\/([^/?]+)/)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function safeEvidenceUrl(value: string | null) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
 
 const initialForm = {
   profileName: "My profile", relationship: "self", name: "", age: "18", gender: "", education: "", currentStatus: "student",
@@ -516,6 +541,7 @@ export default function RoadmapBuilder() {
       return {
         status: savedAttempt.status === "passed" ? "passed" : "needs_work",
         score: savedAttempt.score ?? undefined,
+        feedback: savedAttempt.assessor_feedback ?? undefined,
       };
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not submit attempt");
@@ -549,6 +575,17 @@ export default function RoadmapBuilder() {
       await refreshSaved();
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not delete roadmap"); }
     finally { setBusy(false); }
+  };
+
+  const deleteAttempt = async (attempt: ActivityAttempt) => {
+    if (!roadmapId || !window.confirm(`Delete attempt ${attempt.attempt_number}? This cannot be undone.`)) return;
+    setBusy(true); setError("");
+    try {
+      await requestJson(`/api/roadmaps/${roadmapId}/attempts/${attempt.id}`, "DELETE");
+      await refreshProgress();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not delete attempt");
+    } finally { setBusy(false); }
   };
 
   const displayedRoadmap = editing ? draft : roadmap;
@@ -865,7 +902,43 @@ export default function RoadmapBuilder() {
                             <p className="text-xs text-muted-foreground">The AI Learning Lab scores your submission immediately. A below-threshold result includes specific retry guidance.</p>
                           </div>
                         )}
-                        {activityAttempts.length > 0 && <ul className="space-y-1 text-sm">{activityAttempts.map((attempt) => <li key={attempt.id}>Attempt {attempt.attempt_number}: {attempt.status.replace(/_/g, " ")}{attempt.score !== null ? ` · ${attempt.score}/100` : ""}{attempt.evaluationReference ? ` · linked ${attempt.evaluationReference.type} evaluation #${attempt.evaluationReference.id}` : ""} · {new Date(attempt.created_at).toLocaleString()}{attempt.assessor_feedback ? ` — ${attempt.assessor_feedback}` : ""}</li>)}</ul>}
+                        {activityAttempts.length > 0 && <ol className="space-y-2" aria-label={`${activity.title} attempts`}>
+                          {activityAttempts.map((attempt) => {
+                            const videoId = youtubeVideoId(attempt.evidence_url);
+                            const resourceUrl = safeEvidenceUrl(attempt.evidence_url);
+                            return <li key={attempt.id} className="border-2 border-muted p-3 text-sm">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <strong>Attempt {attempt.attempt_number}</strong>
+                                <span className={`font-black uppercase ${attempt.status === "passed" ? "text-green-700" : attempt.status === "needs_work" ? "text-amber-700" : "text-muted-foreground"}`}>
+                                  {attempt.status.replace(/_/g, " ")}{attempt.score !== null ? ` · ${attempt.score}/100` : ""}
+                                </span>
+                              </div>
+                              <Button type="button" size="sm" variant="outline" disabled={busy} title="Delete attempt" onClick={() => void deleteAttempt(attempt)}>
+                                <Trash2 className="mr-1 h-4 w-4" aria-hidden="true" />Delete
+                              </Button>
+                            </div>
+                            <p className="mt-1 text-xs text-muted-foreground">{new Date(attempt.created_at).toLocaleString()}{attempt.evaluationReference ? ` · linked ${attempt.evaluationReference.type} evaluation #${attempt.evaluationReference.id}` : ""}</p>
+                            {attempt.evidence_text && <details className="mt-2">
+                              <summary className="cursor-pointer font-bold">Submitted response</summary>
+                              <p className="mt-1 whitespace-pre-wrap">{attempt.evidence_text}</p>
+                            </details>}
+                            {videoId && <div className="mt-3 space-y-1">
+                              <iframe
+                                className="aspect-video w-full border-2 border-muted"
+                                src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}`}
+                                title={`Attempt ${attempt.attempt_number} submitted video`}
+                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                                referrerPolicy="strict-origin-when-cross-origin"
+                                allowFullScreen
+                              />
+                              {resourceUrl && <a className="inline-block font-bold underline" href={resourceUrl} target="_blank" rel="noreferrer">Open video on YouTube</a>}
+                            </div>}
+                            {!videoId && resourceUrl && <p className="mt-2"><a className="font-bold underline" href={resourceUrl} target="_blank" rel="noreferrer">Open submitted resource</a></p>}
+                            {attempt.assessor_feedback && <p className="mt-2 whitespace-pre-wrap">{attempt.assessor_feedback}</p>}
+                          </li>;
+                          })}
+                        </ol>}
                       </>}
                     </div>
                   );

@@ -1132,6 +1132,65 @@ export function registerRoadmapRoutes(app) {
     res.status(201).json(attempt);
   }));
 
+  app.delete('/api/roadmaps/:id/attempts/:attemptId', handle(async (req, res) => {
+    const id = uuid.parse(req.params.id);
+    const attemptId = uuid.parse(req.params.attemptId);
+    const client = await pgPool.connect();
+    let deleted;
+    try {
+      await client.query('BEGIN');
+      const roadmap = await ownedRoadmap(req.user.id, id, client);
+      deleted = (await client.query(
+        `SELECT id, milestone_id, activity_id FROM roadmap_activity_attempts
+          WHERE id = $1 AND roadmap_id = $2 AND user_id = $3 FOR UPDATE`, [attemptId, id, req.user.id],
+      )).rows[0];
+      if (!deleted) throw new HttpError(404, 'Attempt not found');
+
+      await client.query(
+        `UPDATE verified_evaluation_receipts SET attached_at = NULL
+          WHERE id IN (SELECT receipt_id FROM roadmap_attempt_verified_receipts WHERE attempt_id = $1)`, [attemptId],
+      );
+      await client.query('DELETE FROM roadmap_activity_attempts WHERE id = $1', [attemptId]);
+
+      const milestone = roadmap.current_roadmap.milestones.find((item) => item.id === deleted.milestone_id);
+      if (milestone) {
+        const remaining = (await client.query(
+          `SELECT activity_id, status FROM roadmap_activity_attempts
+            WHERE roadmap_id = $1 AND milestone_id = $2`, [id, deleted.milestone_id],
+        )).rows;
+        const existingProgress = (await client.query(
+          'SELECT status FROM roadmap_milestone_progress WHERE roadmap_id = $1 AND milestone_id = $2 FOR UPDATE',
+          [id, deleted.milestone_id],
+        )).rows[0];
+        const allActivitiesPassed = milestone.activities.every((activity) =>
+          remaining.some((attempt) => attempt.activity_id === activity.id && attempt.status === 'passed'));
+        const nextStatus = existingProgress?.status === 'skipped'
+          ? 'skipped'
+          : !remaining.length
+            ? 'not_started'
+            : allActivitiesPassed
+              ? 'passed'
+              : remaining.some((attempt) => attempt.status === 'pending_review')
+                ? 'pending_review'
+                : 'needs_work';
+        await client.query(
+          `UPDATE roadmap_milestone_progress SET status = $3, updated_at = NOW()
+            WHERE roadmap_id = $1 AND milestone_id = $2`, [id, deleted.milestone_id, nextStatus],
+        );
+      }
+      await client.query('UPDATE learner_roadmaps SET updated_at = NOW() WHERE id = $1 AND user_id = $2', [id, req.user.id]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally { client.release(); }
+    await audit(req, 'delete_attempt', 'roadmap_activity_attempt', attemptId, {
+      milestoneId: deleted.milestone_id,
+      activityId: deleted.activity_id,
+    }, req.tenant?.institutionId ?? null);
+    res.status(204).end();
+  }));
+
   app.post('/api/roadmaps/:id/attempts/:attemptId/review', requireRole('evaluator'), handle(async (req, res) => {
     const id = uuid.parse(req.params.id);
     const attemptId = uuid.parse(req.params.attemptId);

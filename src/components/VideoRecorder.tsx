@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 export interface VideoEvaluationOutcome {
   status: "passed" | "needs_work" | "failed";
   score?: number;
+  feedback?: string;
   message?: string;
 }
 
@@ -41,6 +42,7 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
   const [error, setError] = useState("");
   const [errorLink, setErrorLink] = useState("");
   const [evaluationStatus, setEvaluationStatus] = useState("");
+  const [evaluationFeedback, setEvaluationFeedback] = useState("");
 
   useEffect(() => () => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -112,12 +114,15 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
     setUploadedVideo(null);
     setRecordingSeconds(0);
     setError("");
+    setEvaluationFeedback("");
+    setEvaluationStatus("");
     setStatus("idle");
   };
 
   const evaluateUploadedVideo = async (videoUrl: string, videoId: string) => {
     setStatus("uploaded");
     setEvaluationStatus("Starting Gemini evaluation...");
+    setEvaluationFeedback("");
     try {
       const outcome = await onUploaded(videoUrl, videoId, setEvaluationStatus);
       if (outcome.status === "failed") {
@@ -125,6 +130,7 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
         setStatus("failed");
         return;
       }
+      setEvaluationFeedback(outcome.feedback || "");
       setEvaluationStatus(`${outcome.status === "passed" ? "Passed" : "Needs work"}${outcome.score === undefined ? "" : ` · ${outcome.score}/100`}`);
       setStatus(outcome.status);
     } catch (cause) {
@@ -241,8 +247,9 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
       {status === "passed" && <p className="font-bold text-green-700" role="status">Video evaluation passed{evaluationStatus ? ` · ${evaluationStatus}` : ""}</p>}
       {status === "needs_work" && <p className="font-bold text-amber-700" role="status">Video evaluation needs work{evaluationStatus ? ` · ${evaluationStatus}` : ""}</p>}
       {status === "failed" && <p className="text-sm font-bold text-red-700" role="alert">Video evaluation failed: {evaluationStatus}</p>}
+      {status === "needs_work" && evaluationFeedback && <div className="border-l-4 border-amber-600 bg-muted p-3 text-sm whitespace-pre-wrap" role="status">{evaluationFeedback}</div>}
       {status === "uploaded" && evaluationStatus && <p className="text-sm text-muted-foreground" aria-live="polite">{evaluationStatus}</p>}
-      {status === "failed" && uploadedVideo && <div className="space-y-2">
+      {(status === "failed" || status === "needs_work") && uploadedVideo && <div className="space-y-2">
         <iframe
           className="aspect-video w-full border-2 border-foreground"
           src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(uploadedVideo.videoId)}`}
@@ -251,7 +258,11 @@ export function VideoRecorder({ title, description, disabled = false, onUploaded
           referrerPolicy="strict-origin-when-cross-origin"
           allowFullScreen
         />
-        <Button type="button" size="sm" disabled={disabled} onClick={() => void retryEvaluation()}>Evaluate uploaded video again</Button>
+        {status === "failed" && <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" disabled={disabled} onClick={() => void retryEvaluation()}>Evaluate uploaded video again</Button>
+          <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={retake}>Record a new video</Button>
+        </div>}
+        {status === "needs_work" && <Button type="button" size="sm" disabled={disabled} onClick={retake}>Record another attempt</Button>}
       </div>}
       {error && <p className="text-sm font-bold text-red-700" role="alert">
         {error}
