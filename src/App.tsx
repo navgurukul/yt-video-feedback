@@ -4,6 +4,7 @@ import Index from "./pages/Index";
 import YoutubeFeedback from "./pages/YoutubeFeedback";
 import RoadmapBuilder from "./pages/RoadmapBuilder";
 import RoadmapReview from "./pages/RoadmapReview";
+import PrivacyPolicy from "./pages/PrivacyPolicy";
 import VideoAnalyzer from "./pages/VideoAnalyzer";
 import AnalysisResults from "./pages/AnalysisResults";
 import History from "./pages/History";
@@ -78,6 +79,7 @@ const App = () => {
       <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <ApiKeyContext.Provider value={{ apiKey, setApiKey: handleSetApiKey }}>
           <Routes>
+            <Route path="/privacy" element={<PrivacyPolicy />} />
             <Route path="/roadmap" element={<RoadmapBuilder />} />
             <Route path="/roadmap-review" element={<AuthGate><RoadmapReview /></AuthGate>} />
             <Route path="/" element={<AuthGate><Index /></AuthGate>} />

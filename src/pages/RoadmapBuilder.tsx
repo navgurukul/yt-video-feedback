@@ -1,5 +1,5 @@
 import { FormEvent, useContext, useEffect, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { Header } from "@/components/Header";
 import { Footer } from "@/components/Footer";
 import { Button } from "@/components/ui/button";
@@ -7,6 +7,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { VideoRecorder } from "@/components/VideoRecorder";
 import { ApiKeyContext } from "@/App";
+import { supabase } from "@/integrations/supabase/client";
 import { apiFetch } from "@/lib/api";
 import { Field, Notice, SectionTitle, selectClass, textareaClass } from "./admin/ui";
 
@@ -83,20 +84,28 @@ interface TrustedEvaluationReceipt { id: string; kind: string; result: Record<st
 interface ActivityAttempt { id: string; milestone_id: string; activity_id: string; attempt_number: number; status: string; score: number | null; evidence_text: string; evidence_url: string | null; assessor_feedback: string | null; evaluationReference: EvaluationReference | null; trustedEvaluationResults: TrustedEvaluationReceipt[]; created_at: string }
 
 const initialForm = {
-  profileName: "My profile", relationship: "self", name: "", age: "12", gender: "", education: "", currentStatus: "student",
+  profileName: "My profile", relationship: "self", name: "", age: "18", gender: "", education: "", currentStatus: "student",
   goalScope: "personal", goalCategory: "career", specificGoal: "", targetSituations: "", targetDate: "",
   currentAbility: "beginner", currentStrengths: "", biggestChallenges: "",
   dailyHours: "1", practicePreference: "mixed", supportEnvironment: "",
   constraints: "", successEvidence: "", salesContext: "", consent: false,
 };
 
-const developmentForm = {
-  profileName: "Aadiraj", relationship: "child", name: "Aadiraj", age: "14", gender: "Male", education: "Aadiraj is studying in 7th standard of CBSC school in Maharashtra India", currentStatus: "student",
-  goalScope: "family", goalCategory: "career", specificGoal: "I want to be enrolled to IIT Bombay Computer Science graduate in 2031", targetSituations: "In studying, at school, while attempting exams", targetDate: "2031-10-03",
-  currentAbility: "beginner", currentStrengths: "I am good at maths, chess, and I can solve more than 18 types of Rubik's cubes", biggestChallenges: "Public speaking, English writing and speaking skills, and shyness at school",
-  dailyHours: "5", practicePreference: "mixed", supportEnvironment: "Parents",
-  constraints: "I have my parents' smartphone and laptop", successEvidence: "Improved communication skills, improved explanation skills, improved public speaking, and good academic marks", salesContext: "", consent: false,
-};
+const ROADMAP_DRAFT_KEY = "my_goal_achiever_oauth_draft";
+
+function readRoadmapDraft() {
+  try {
+    const saved = sessionStorage.getItem(ROADMAP_DRAFT_KEY);
+    if (!saved) return null;
+    const parsed = JSON.parse(saved);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? { ...initialForm, ...parsed }
+      : null;
+  } catch {
+    try { sessionStorage.removeItem(ROADMAP_DRAFT_KEY); } catch { /* storage unavailable */ }
+    return null;
+  }
+}
 
 async function requestJson<T>(path: string, method = "GET", body?: unknown, headers?: HeadersInit): Promise<T> {
   const requestHeaders = new Headers(headers);
@@ -129,7 +138,9 @@ export default function RoadmapBuilder() {
   const { apiKey } = useContext(ApiKeyContext);
   const routeEvaluationRef = (location.state as { evaluationRef?: EvaluationReference } | null)?.evaluationRef;
   const routeTrustedReceipts = (location.state as { trustedEvaluationReceiptIds?: string[] } | null)?.trustedEvaluationReceiptIds ?? [];
-  const [form, setForm] = useState(import.meta.env.DEV ? developmentForm : initialForm);
+  const [restoredDraft, setRestoredDraft] = useState(() => Boolean(readRoadmapDraft()));
+  const [form, setForm] = useState(() => readRoadmapDraft() ?? initialForm);
+  const [accessState, setAccessState] = useState<"loading" | "signed_out" | "public" | "institution">("loading");
   const [roadmap, setRoadmap] = useState<GeneratedRoadmap | null>(null);
   const [roadmapId, setRoadmapId] = useState("");
   const [savedRoadmaps, setSavedRoadmaps] = useState<SavedRoadmap[]>([]);
@@ -156,10 +167,59 @@ export default function RoadmapBuilder() {
       ]);
       setSavedRoadmaps(roadmaps);
       setSavedProfiles(profiles);
-    } catch { /* Signed-out visitors can still view the intake; saved items load after sign-in. */ }
+    } catch { /* Saved items are unavailable until sign-in succeeds. */ }
   };
 
-  useEffect(() => { void refreshSaved(); }, []);
+  useEffect(() => {
+    let active = true;
+    const loadAccess = async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!active) return;
+      if (!session) {
+        setAccessState("signed_out");
+        return;
+      }
+      try {
+        const access = await requestJson<{ isPublicLearner: boolean }>("/api/roadmaps/access");
+        if (active) setAccessState(access.isPublicLearner ? "public" : "institution");
+      } catch {
+        if (active) setAccessState("institution");
+      }
+    };
+    void loadAccess();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!session) {
+        setAccessState("signed_out");
+        return;
+      }
+      setAccessState("loading");
+      window.setTimeout(() => { if (active) void loadAccess(); }, 0);
+    });
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (accessState === "public" || accessState === "institution") {
+      void refreshSaved();
+      if (restoredDraft) sessionStorage.removeItem(ROADMAP_DRAFT_KEY);
+    }
+  }, [accessState, restoredDraft]);
+
+  const signInForRoadmap = async () => {
+    try {
+      sessionStorage.setItem(ROADMAP_DRAFT_KEY, JSON.stringify(form));
+      const { error: signInError } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: new URL("/roadmap", window.location.origin).toString() },
+      });
+      if (signInError) throw signInError;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Google sign-in could not be started");
+    }
+  };
 
   const applyProfile = (savedProfile: SavedProfile) => {
     const profile = savedProfile.profile_data;
@@ -186,6 +246,14 @@ export default function RoadmapBuilder() {
 
   const saveProfile = async () => {
     if (!form.profileName.trim() || !form.name.trim()) return;
+    if (accessState === "signed_out") {
+      await signInForRoadmap();
+      return;
+    }
+    if (accessState === "public" && Number(form.age) < 18) {
+      setError("Public My Goal Achiever currently supports adult learners only; child profiles require a guardian-consent flow.");
+      return;
+    }
     setBusy(true); setError(""); setErrorLink("");
     try {
       await requestJson("/api/roadmaps/profiles", "POST", {
@@ -270,6 +338,15 @@ export default function RoadmapBuilder() {
 
   const generate = async (event: FormEvent) => {
     event.preventDefault();
+    if (accessState === "signed_out") {
+      await signInForRoadmap();
+      return;
+    }
+    if (accessState === "loading") return;
+    if (accessState === "public" && Number(form.age) < 18) {
+      setError("Public My Goal Achiever currently supports adult learners only; child profiles require a guardian-consent flow.");
+      return;
+    }
     setBusy(true); setError(""); setRoadmap(null);
     try {
       const payload = await requestJson<{ id: string; roadmap: GeneratedRoadmap; disclaimer: string }>("/api/roadmaps/generate", "POST", {
@@ -290,6 +367,7 @@ export default function RoadmapBuilder() {
       setDisclaimer(payload.disclaimer || "Practice guidance only; not a job guarantee.");
       setProgress(payload.roadmap.milestones.map((milestone) => ({ milestone_id: milestone.id, status: "not_started", skip_reason: null })));
       setAttempts([]); setEditing(false); setDraft(null);
+      setRestoredDraft(false);
       await refreshSaved();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not generate roadmap");
@@ -419,6 +497,19 @@ export default function RoadmapBuilder() {
           <p className="mt-2 text-lg font-bold text-muted-foreground">Your companion for turning goals into measurable progress</p>
           <p className="mt-1 text-sm text-muted-foreground">Describe your current situation and your goal to get a first practice roadmap.</p>
         </div>
+        {accessState === "signed_out" && <div className="flex flex-wrap items-center justify-between gap-3 border-l-4 border-primary bg-muted p-4" role="status">
+          <div>
+            <p className="font-bold">Google sign-in is required to generate and save your roadmap. No institution membership is needed.</p>
+            <p className="mt-1 text-sm text-muted-foreground">Your form will be restored after sign-in. Public accounts are currently for adults aged 18 and over; saved data belongs to your account.</p>
+          </div>
+          <Button type="button" variant="outline" disabled={busy} onClick={() => void signInForRoadmap()}>Sign in with Google</Button>
+        </div>}
+        {accessState === "public" && <p className="border-l-4 border-primary bg-muted p-3 text-sm" role="status">
+          You are using a personal account. Roadmaps and profiles are private to your account; public access is currently limited to adults aged 18 and over.
+        </p>}
+        {restoredDraft && accessState !== "signed_out" && accessState !== "loading" && <p className="text-sm font-bold text-green-700" role="status">
+          Your form was restored after sign-in. Review it and submit to generate your roadmap.
+        </p>}
         <Notice kind="error">
           {error}
           {errorLink && <> <a className="underline" href={errorLink} target="_blank" rel="noreferrer">Enable the required Google API</a></>}
@@ -477,7 +568,7 @@ export default function RoadmapBuilder() {
                 <select className={selectClass} value={form.relationship} onChange={(event) => setForm({ ...form, relationship: event.target.value })}>
                   <option value="self">Myself</option>
                   <option value="spouse">Spouse</option>
-                  <option value="child">Child</option>
+                  <option value="child" disabled={accessState === "public"}>Child{accessState === "public" ? " (not available for public accounts)" : ""}</option>
                   <option value="parent">Parent</option>
                   <option value="sibling">Sibling</option>
                   <option value="friend">Friend</option>
@@ -490,8 +581,8 @@ export default function RoadmapBuilder() {
               <Field label="Name">
                 <Input required maxLength={100} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
               </Field>
-              <Field label="Age" hint="Enter the learner's age. Parents can create a roadmap for a child.">
-                <Input required type="number" min={3} max={100} value={form.age} onChange={(event) => setForm({ ...form, age: event.target.value })} />
+                <Field label="Age" hint={accessState === "public" ? "Public accounts are for adult learners aged 18 and over. Child profiles require guardian consent." : "Enter the learner's age."}>
+                <Input required type="number" min={accessState === "public" ? 18 : 3} max={100} value={form.age} onChange={(event) => setForm({ ...form, age: event.target.value })} />
               </Field>
               <Field label="Gender">
                 <Input required maxLength={80} value={form.gender} onChange={(event) => setForm({ ...form, gender: event.target.value })} placeholder="Enter your gender or preference" />
@@ -592,9 +683,11 @@ export default function RoadmapBuilder() {
             </div>
             <label className="flex items-start gap-3 text-sm font-bold">
               <input className="mt-1" type="checkbox" required checked={form.consent} onChange={(event) => setForm({ ...form, consent: event.target.checked })} />
-              <span>I agree to send my goal, background, practice capacity, and constraints to the configured AI provider to generate this roadmap. My name and gender are not sent to the provider.</span>
+              <span>I agree to send my goal, background, practice capacity, and constraints to the configured AI provider to generate this roadmap. My separate name, age, and gender fields are not sent to the provider. Read the <Link className="underline underline-offset-2" to="/privacy">Privacy Notice</Link>.</span>
             </label>
-            <Button type="submit" disabled={busy || !form.consent}>{busy ? "Building roadmap…" : "Generate roadmap"}</Button>
+            <Button type="submit" disabled={busy || !form.consent || accessState === "loading"}>
+              {busy ? "Building roadmap…" : accessState === "signed_out" ? "Sign in to continue" : "Generate roadmap"}
+            </Button>
           </form>
         </Card>
 

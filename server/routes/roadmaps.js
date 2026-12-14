@@ -140,6 +140,14 @@ const VIDEO_EVALUATION_SYSTEM_PROMPT = `You are the AI Learning Lab video evalua
 
 const DISCLAIMER = 'This is practice guidance, not a certification, job guarantee, or proof of employability.';
 const uuid = z.string().uuid();
+function assertPublicAdult(req, age, relationship) {
+  if (req.tenant?.isPublicLearner && (age < 18 || relationship === 'child')) {
+    throw new HttpError(403, 'Public My Goal Achiever currently supports adult learners only; child profiles require a guardian-consent flow.', {
+      code: 'PUBLIC_ADULTS_ONLY',
+    });
+  }
+}
+
 const EvaluationRef = z.object({
   type: z.enum(['concept', 'project', 'custom']),
   id: z.number().int().positive(),
@@ -178,15 +186,19 @@ async function evaluateRoadmapVideo({ activity, evidenceText, videoUrl, institut
       improvementHints: ['actionable retry instructions based only on this activity'],
     },
   });
-  const gemini = await resolveGeminiKey(institutionId, suppliedGeminiKey || null);
+  const configuredGemini = await resolveGeminiKey(institutionId, null);
+  const gemini = configuredGemini.key
+    ? configuredGemini
+    : await resolveGeminiKey(institutionId, suppliedGeminiKey || null);
   if (!gemini.key) throw new HttpError(503, 'A Gemini API key is required to evaluate recorded videos');
 
   let lastError = null;
+  let activeGemini = gemini;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     for (const model of GEMINI_MODELS) {
       try {
         const result = await runPrompt({
-          apiKey: gemini.key,
+          apiKey: activeGemini.key,
           model,
           videoUrl,
           promptText: `${VIDEO_EVALUATION_SYSTEM_PROMPT}\n\n${evaluationPrompt}`,
@@ -235,7 +247,7 @@ async function evaluateRoadmapVideo({ activity, evidenceText, videoUrl, institut
           model,
           status,
           error: message,
-          keySource: gemini.source || 'unknown',
+          keySource: activeGemini.source || 'unknown',
         });
       }
     }
@@ -466,6 +478,7 @@ export function registerRoadmapRoutes(app) {
 
   app.post('/api/roadmaps/profiles', handle(async (req, res) => {
     const input = ProfileInput.parse(req.body);
+    assertPublicAdult(req, input.profile.age, input.relationship);
     const result = await pgPool.query(
       `INSERT INTO learner_profiles (user_id, profile_name, relationship, profile_data)
        VALUES ($1,$2,$3,$4::jsonb)
@@ -491,6 +504,7 @@ export function registerRoadmapRoutes(app) {
 
   app.post('/api/roadmaps/generate', handle(async (req, res) => {
     const intake = Intake.parse(req.body);
+    assertPublicAdult(req, intake.age, intake.relationship);
     await reserveGeneration(req.user.id);
     const allowedTools = ['self_practice'];
     const userPrompt = JSON.stringify({
@@ -709,6 +723,10 @@ export function registerRoadmapRoutes(app) {
     res.status(201).json({ id: saved.id, roadmap: saved.current_roadmap, generatedAt: saved.created_at, disclaimer: DISCLAIMER });
   }));
 
+  app.get('/api/roadmaps/access', handle(async (req, res) => {
+    res.json({ isPublicLearner: Boolean(req.tenant?.isPublicLearner) });
+  }));
+
   app.get('/api/roadmaps', handle(async (req, res) => {
     const result = await pgPool.query(
       `SELECT r.id, r.target_role, r.created_at, r.updated_at,
@@ -721,7 +739,7 @@ export function registerRoadmapRoutes(app) {
   }));
 
   app.get('/api/roadmaps/review-queue', handle(async (req, res) => {
-    if (!req.tenant.isPublicLearner && !req.tenant.isSuperAdmin && !['evaluator', 'institution_admin'].includes(req.tenant.role)) {
+    if (req.tenant.isPublicLearner || (!req.tenant.isSuperAdmin && !['evaluator', 'institution_admin'].includes(req.tenant.role))) {
       throw new HttpError(403, 'Evaluator access is required');
     }
     const result = await pgPool.query(

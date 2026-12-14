@@ -8,6 +8,7 @@
 // removes it afterwards. Never touches the main database.
 import http from 'http';
 import { spawn } from 'child_process';
+import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { test as db, closeAll } from './db.js';
@@ -16,6 +17,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = path.resolve(__dirname, '../..');
 const API = 'http://127.0.0.1:3999';
 const DEMO = { slug: 'auth-test-demo-college', domain: 'auth-test-demo.edu' };
+const publicLearner = 'public-user@unknown-roadmap.test';
+const otherPublicLearner = 'other-public-user@unknown-roadmap.test';
+const stubUserId = (email) => {
+  const hex = crypto.createHash('sha256').update(email).digest('hex').slice(0, 32);
+  const variant = ((Number.parseInt(hex[16], 16) & 3) | 8).toString(16);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20)}`;
+};
 
 let pass = 0, fail = 0;
 const REPORT_LINES = [];
@@ -29,7 +37,7 @@ const stub = http.createServer((req, res) => {
   if (req.url === '/auth/v1/user' && token.startsWith('tok:')) {
     const email = token.slice(4);
     res.writeHead(200, { 'content-type': 'application/json' });
-    return res.end(JSON.stringify({ id: `stub-${email}`, email }));
+    return res.end(JSON.stringify({ id: stubUserId(email), email }));
   }
   res.writeHead(401); res.end('{}');
 });
@@ -70,6 +78,17 @@ try {
   const demoEval = (await db.query(
     `INSERT INTO tbl_ailabs_ytfeedback_concept_evaluations (email, project_name, page_name, video_url, institution_id)
      VALUES ($1, 'Demo Phase', 'Demo Video', 'https://youtu.be/demo', $2) RETURNING id`, [demoStudent, demo])).rows[0].id;
+
+  const publicUserIds = [stubUserId(publicLearner), stubUserId(otherPublicLearner)];
+  await db.query('DELETE FROM learner_roadmaps WHERE user_id = ANY($1::uuid[])', [publicUserIds]);
+  const publicRoadmap = (await db.query(
+    `INSERT INTO learner_roadmaps (user_id, institution_id, target_role, learner_context, generated_roadmap, current_roadmap)
+     VALUES ($1, NULL, 'Public test roadmap', '{}'::jsonb, '{"milestones":[]}'::jsonb, '{"milestones":[]}'::jsonb)
+     RETURNING id`, [publicUserIds[0]])).rows[0].id;
+  const otherPublicRoadmap = (await db.query(
+    `INSERT INTO learner_roadmaps (user_id, institution_id, target_role, learner_context, generated_roadmap, current_roadmap)
+     VALUES ($1, NULL, 'Other public test roadmap', '{}'::jsonb, '{"milestones":[]}'::jsonb, '{"milestones":[]}'::jsonb)
+     RETURNING id`, [publicUserIds[1]])).rows[0].id;
 
   // ---- start stub + API ------------------------------------------------------
   await new Promise((r) => stub.listen(3998, '127.0.0.1', r));
@@ -133,6 +152,59 @@ try {
   r = await call('GET', '/api/me', 'stranger@unknown-school.org');
   check(r.status === 403 && r.json?.code === 'NOT_ENROLLED', 'unknown email domain → 403 NOT_ENROLLED');
 
+  r = await call('GET', '/api/roadmaps/access', publicLearner);
+  check(r.status === 200 && r.json?.isPublicLearner === true, 'verified user without institution membership can access the public roadmap flow');
+  r = await call('GET', '/api/roadmaps', publicLearner);
+  check(r.status === 200 && r.json.length === 1 && r.json[0].id === publicRoadmap,
+    'public learner lists only their own roadmap');
+  check((await call('GET', `/api/roadmaps/${publicRoadmap}`, publicLearner)).status === 200,
+    'public learner can open their own roadmap');
+  check((await call('GET', `/api/roadmaps/${otherPublicRoadmap}`, publicLearner)).status === 404,
+    'public learner cannot open another public user\'s roadmap');
+  check((await call('DELETE', `/api/roadmaps/${otherPublicRoadmap}`, publicLearner)).status === 404,
+    'public learner cannot delete another public user\'s roadmap');
+  check((await call('GET', '/concept-history', publicLearner)).status === 403,
+    'public learner access remains limited to roadmap APIs');
+  check((await call('GET', '/api/roadmaps/review-queue', publicLearner)).status === 403,
+    'public learner cannot access the institution evaluator queue');
+  check((await call('POST', `/api/roadmaps/${publicRoadmap}/attempts/${stubUserId('attempt@unknown-roadmap.test')}/review`, publicLearner,
+    { body: { score: 100, feedback: 'test' } })).status === 403,
+    'public learner cannot submit evaluator scores');
+
+  const underageProfile = {
+    profileName: 'Underage public profile', relationship: 'self',
+    profile: {
+      name: 'Test Learner', age: 17, gender: 'unspecified', education: 'Test education', currentStatus: 'student',
+      currentAbility: 'beginner', currentStrengths: 'Basic reading', biggestChallenges: 'Speaking confidence',
+      dailyHours: 1, practicePreference: 'mixed', supportEnvironment: 'Solo', constraints: '',
+    },
+  };
+  r = await call('POST', '/api/roadmaps/profiles', publicLearner, { body: underageProfile });
+  check(r.status === 403 && r.json?.details?.code === 'PUBLIC_ADULTS_ONLY',
+    'public learner cannot save a profile under 18');
+  r = await call('POST', '/api/roadmaps/profiles', publicLearner, { body: {
+    ...underageProfile, profileName: 'Child public profile', relationship: 'child',
+    profile: { ...underageProfile.profile, age: 18 },
+  } });
+  check(r.status === 403 && r.json?.details?.code === 'PUBLIC_ADULTS_ONLY',
+    'public learner cannot save a child profile even when the profile age is 18');
+  r = await call('POST', '/api/roadmaps/profiles', demoStudent, { body: underageProfile });
+  check(r.status === 201, 'institution learners retain existing profile age behavior');
+  if (r.status === 201 && r.json?.id) await call('DELETE', `/api/roadmaps/profiles/${r.json.id}`, demoStudent);
+
+  const underageIntake = {
+    profileName: 'Underage public learner', relationship: 'self', name: 'Test Learner', age: 17, gender: 'unspecified',
+    education: 'Test education', currentStatus: 'student', goalScope: 'personal', goalCategory: 'communication',
+    specificGoal: 'Improve spoken communication in everyday situations', targetSituations: '',
+    targetDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+    currentAbility: 'beginner', currentStrengths: 'Basic reading', biggestChallenges: 'Speaking confidence',
+    weeklyHours: 7, practicePreference: 'mixed', supportEnvironment: 'Solo', constraints: '',
+    successEvidence: 'Complete a five minute conversation', salesContext: '', consentToAIProcessing: true,
+  };
+  r = await call('POST', '/api/roadmaps/generate', publicLearner, { body: underageIntake });
+  check(r.status === 403 && r.json?.details?.code === 'PUBLIC_ADULTS_ONLY',
+    'public learner cannot generate a roadmap under 18');
+
   r = await call('GET', '/api/me', `newcomer@${DEMO.domain}`);
   check(r.status === 200 && r.json.role === 'student' && r.json.activeInstitution?.id === demo,
     'new user with an allowed email domain is auto-joined as a student');
@@ -175,6 +247,7 @@ try {
   await db.query(`DELETE FROM tbl_ailabs_ytfeedback_concept_evaluations WHERE project_name = 'AUTH-TEST fixture'`);
   await db.query(`DELETE FROM user_memberships WHERE email LIKE $1`, [`%@${DEMO.domain}`]);
   await db.query(`DELETE FROM tbl_failed_requests WHERE video_url = 'https://youtu.be/auth-test-failed'`).catch(() => {});
+  await db.query('DELETE FROM learner_roadmaps WHERE user_id = ANY($1::uuid[])', [[stubUserId(publicLearner), stubUserId(otherPublicLearner)]]).catch(() => {});
   await db.query(`DELETE FROM institutions WHERE slug = $1`, [DEMO.slug]);
   await closeAll();
   console.log(`\n${pass} passed, ${fail} failed`);
