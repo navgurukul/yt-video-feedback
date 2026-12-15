@@ -9,6 +9,7 @@ import { Footer } from "@/components/Footer";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Pencil, Trash2 } from "lucide-react";
 import { api, errorText, AdminPermissions, InstitutionRow, linesToList } from "@/lib/adminApi";
 import { useTenant } from "@/lib/tenant";
 import { Badge, Field, Notice, SectionTitle, selectClass, textareaClass } from "./ui";
@@ -63,6 +64,154 @@ interface PlatformIntegration {
 }
 
 interface IntegrationTestResult { reachable: boolean; authenticated: boolean | null; statusCode: number | null; message: string }
+interface RoadmapToolSuggestion {
+  id: string;
+  toolName: string;
+  whatItDoes: string;
+  helpfulForGoals: string[];
+  learnerBenefit: string;
+  priority: "high" | "medium" | "low";
+  status: "proposed" | "building" | "available" | "deferred";
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const EMPTY_TOOL_SUGGESTION = {
+  toolName: "",
+  whatItDoes: "",
+  helpfulForGoals: "",
+  learnerBenefit: "",
+  priority: "medium" as const,
+  status: "proposed" as const,
+};
+
+function RoadmapToolCatalog() {
+  const qc = useQueryClient();
+  const suggestions = useQuery({
+    queryKey: ["super", "roadmap-tool-suggestions"],
+    queryFn: () => api<RoadmapToolSuggestion[]>("/api/super/roadmap-tool-suggestions"),
+  });
+  const [form, setForm] = useState(EMPTY_TOOL_SUGGESTION);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const resetForm = () => {
+    setForm(EMPTY_TOOL_SUGGESTION);
+    setEditingId(null);
+  };
+
+  const save = async () => {
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const payload = { ...form, helpfulForGoals: linesToList(form.helpfulForGoals) };
+      await api(
+        editingId ? `/api/super/roadmap-tool-suggestions/${editingId}` : "/api/super/roadmap-tool-suggestions",
+        editingId ? "PATCH" : "POST",
+        payload,
+      );
+      await qc.invalidateQueries({ queryKey: ["super", "roadmap-tool-suggestions"] });
+      setNotice(editingId ? "Tool proposal updated." : "Tool proposal added.");
+      resetForm();
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally { setBusy(false); }
+  };
+
+  const edit = (suggestion: RoadmapToolSuggestion) => {
+    setEditingId(suggestion.id);
+    setForm({
+      toolName: suggestion.toolName,
+      whatItDoes: suggestion.whatItDoes,
+      helpfulForGoals: suggestion.helpfulForGoals.join("\n"),
+      learnerBenefit: suggestion.learnerBenefit,
+      priority: suggestion.priority,
+      status: suggestion.status,
+    });
+    setError(""); setNotice("");
+  };
+
+  const remove = async (suggestion: RoadmapToolSuggestion) => {
+    if (!window.confirm(`Delete the ${suggestion.toolName} proposal?`)) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api(`/api/super/roadmap-tool-suggestions/${suggestion.id}`, "DELETE");
+      await qc.invalidateQueries({ queryKey: ["super", "roadmap-tool-suggestions"] });
+      if (editingId === suggestion.id) resetForm();
+      setNotice("Tool proposal deleted.");
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <Card className="p-6 space-y-4">
+      <div>
+        <SectionTitle>Roadmap tool ideas</SectionTitle>
+        <p className="text-sm text-muted-foreground font-bold">A private super-admin catalog of integrations that could help learners make progress toward their goals. Current roadmap activities use video recording, upload, and evaluation.</p>
+      </div>
+      {error && <Notice kind="error">{error}</Notice>}
+      {notice && <Notice kind="ok">{notice}</Notice>}
+      {suggestions.isLoading && <p>Loading tool ideas…</p>}
+      {suggestions.isError && <Notice kind="error">{errorText(suggestions.error)}</Notice>}
+      <div className="grid gap-4 md:grid-cols-2">
+        <Field label="Tool name">
+          <Input value={form.toolName} maxLength={120} onChange={(event) => setForm({ ...form, toolName: event.target.value })} placeholder="e.g. Interview practice simulator" />
+        </Field>
+        <Field label="What it should do">
+          <textarea className={textareaClass} rows={3} maxLength={2000} value={form.whatItDoes} onChange={(event) => setForm({ ...form, whatItDoes: event.target.value })} />
+        </Field>
+        <Field label="Helpful for goals" hint="One goal area per line">
+          <textarea className={textareaClass} rows={3} maxLength={1000} value={form.helpfulForGoals} onChange={(event) => setForm({ ...form, helpfulForGoals: event.target.value })} placeholder="career\ncommunication" />
+        </Field>
+        <Field label="Expected learner benefit">
+          <textarea className={textareaClass} rows={3} maxLength={1000} value={form.learnerBenefit} onChange={(event) => setForm({ ...form, learnerBenefit: event.target.value })} />
+        </Field>
+        <Field label="Priority">
+          <select className={selectClass} value={form.priority} onChange={(event) => setForm({ ...form, priority: event.target.value as RoadmapToolSuggestion["priority"] })}>
+            <option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
+          </select>
+        </Field>
+        <Field label="Build status">
+          <select className={selectClass} value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value as RoadmapToolSuggestion["status"] })}>
+            <option value="proposed">Proposed</option><option value="building">Building</option><option value="available">Available</option><option value="deferred">Deferred</option>
+          </select>
+        </Field>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" disabled={busy || form.toolName.trim().length < 2 || form.whatItDoes.trim().length < 10 || linesToList(form.helpfulForGoals).length === 0 || form.learnerBenefit.trim().length < 10} onClick={() => void save()}>
+          {busy ? "Saving…" : editingId ? "Save changes" : "Add tool idea"}
+        </Button>
+        {editingId && <Button type="button" variant="outline" disabled={busy} onClick={resetForm}>Cancel edit</Button>}
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead><tr className="border-b-4 border-foreground text-left">
+            <th className="p-2">Tool</th><th className="p-2">What it does</th><th className="p-2">Helpful for goals</th>
+            <th className="p-2">Learner benefit</th><th className="p-2">Priority / status</th><th className="p-2">Actions</th>
+          </tr></thead>
+          <tbody>
+            {(suggestions.data ?? []).map((suggestion) => <tr key={suggestion.id} className="border-b border-muted align-top">
+              <td className="p-2 font-bold">{suggestion.toolName}</td>
+              <td className="p-2 min-w-64 whitespace-pre-wrap">{suggestion.whatItDoes}</td>
+              <td className="p-2 min-w-40">{suggestion.helpfulForGoals.join(", ")}</td>
+              <td className="p-2 min-w-56 whitespace-pre-wrap">{suggestion.learnerBenefit}</td>
+              <td className="p-2"><Badge tone={suggestion.priority === "high" ? "warn" : "muted"}>{suggestion.priority}</Badge><div className="mt-1 capitalize">{suggestion.status}</div></td>
+              <td className="p-2"><div className="flex gap-2">
+                <Button type="button" size="sm" variant="outline" disabled={busy} title="Edit tool idea" onClick={() => edit(suggestion)}><Pencil className="h-4 w-4" aria-hidden="true" /><span className="sr-only">Edit</span></Button>
+                <Button type="button" size="sm" variant="outline" disabled={busy} title="Delete tool idea" onClick={() => void remove(suggestion)}><Trash2 className="h-4 w-4" aria-hidden="true" /><span className="sr-only">Delete</span></Button>
+              </div></td>
+            </tr>)}
+            {!suggestions.isLoading && !suggestions.isError && !suggestions.data?.length && <tr><td className="p-3 text-muted-foreground" colSpan={6}>No tool ideas have been added.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}
 
 function IntegrationCard({
   integration,
@@ -316,6 +465,8 @@ export default function SuperAdminPage() {
             ))}
           </div>
         </Card>
+
+        <RoadmapToolCatalog />
 
         <div className="grid gap-3 sm:grid-cols-4">
           {[["Institutions", rows.length], ["Students", totals.students], ["Evaluations", totals.evaluations], ["AI tokens (30 days)", totals.tokens.toLocaleString()]].map(([l, v]) => (

@@ -110,7 +110,7 @@ function safeEvidenceUrl(value: string | null) {
 
 const initialForm = {
   profileName: "My profile", relationship: "self", name: "", age: "18", gender: "", education: "", currentStatus: "student",
-  goalScope: "personal", goalCategory: "career", specificGoal: "", targetSituations: "", targetDate: "",
+  goalScope: "personal", goalCategory: "confidence", specificGoal: "", targetSituations: "", targetDate: "",
   currentAbility: "beginner", currentStrengths: "", biggestChallenges: "",
   dailyHours: "1", practicePreference: "mixed", supportEnvironment: "",
   constraints: "", successEvidence: "", salesContext: "", consent: false,
@@ -118,13 +118,112 @@ const initialForm = {
 
 const ROADMAP_DRAFT_KEY = "my_goal_achiever_oauth_draft";
 
+const GOAL_CATEGORY_OPTIONS = {
+  personal: [
+    { value: "confidence", label: "Confidence and self-expression" },
+    { value: "communication", label: "Communication or language" },
+    { value: "health", label: "Health and wellbeing" },
+    { value: "personal_finance", label: "Personal finance" },
+    { value: "other", label: "Other personal goal" },
+  ],
+  family: [
+    { value: "communication", label: "Family communication" },
+    { value: "school", label: "School or parent communication" },
+    { value: "health", label: "Health and wellbeing" },
+    { value: "personal_finance", label: "Household finances" },
+    { value: "travel", label: "Family travel" },
+    { value: "other", label: "Other family goal" },
+  ],
+  friends: [
+    { value: "communication", label: "Communication" },
+    { value: "confidence", label: "Confidence and social skills" },
+    { value: "travel", label: "Travel together" },
+    { value: "other", label: "Other shared goal" },
+  ],
+  education: [
+    { value: "school", label: "School or exams" },
+    { value: "education", label: "Further education and study skills" },
+    { value: "career", label: "Career preparation" },
+    { value: "communication", label: "Communication" },
+    { value: "confidence", label: "Confidence and self-expression" },
+    { value: "other", label: "Other education goal" },
+  ],
+  career: [
+    { value: "career", label: "Career or job" },
+    { value: "communication", label: "Workplace communication" },
+    { value: "confidence", label: "Confidence and self-expression" },
+    { value: "sales", label: "Sales or customer communication" },
+    { value: "business", label: "Business or self-employment" },
+    { value: "other", label: "Other career goal" },
+  ],
+  business: [
+    { value: "business", label: "Business or self-employment" },
+    { value: "sales", label: "Sales or customer communication" },
+    { value: "communication", label: "Business communication" },
+    { value: "personal_finance", label: "Business finances" },
+    { value: "career", label: "Career development" },
+    { value: "other", label: "Other business goal" },
+  ],
+  community: [
+    { value: "community_development", label: "Community development" },
+    { value: "communication", label: "Community communication" },
+    { value: "education", label: "Education and learning" },
+    { value: "health", label: "Community health and wellbeing" },
+    { value: "other", label: "Other community goal" },
+  ],
+  society: [
+    { value: "community_development", label: "Civic or social initiative" },
+    { value: "communication", label: "Public communication" },
+    { value: "education", label: "Education and learning" },
+    { value: "health", label: "Public health and wellbeing" },
+    { value: "other", label: "Other social goal" },
+  ],
+  health: [
+    { value: "health", label: "Health and wellbeing" },
+    { value: "confidence", label: "Confidence and self-expression" },
+    { value: "communication", label: "Health communication" },
+    { value: "other", label: "Other health goal" },
+  ],
+  travel: [
+    { value: "travel", label: "Independent travel" },
+    { value: "communication", label: "Language or travel communication" },
+    { value: "confidence", label: "Confidence while travelling" },
+    { value: "other", label: "Other travel goal" },
+  ],
+  other: [
+    { value: "career", label: "Career or job" },
+    { value: "communication", label: "Communication or language" },
+    { value: "confidence", label: "Confidence and self-expression" },
+    { value: "travel", label: "Independent travel" },
+    { value: "sales", label: "Sales or customer communication" },
+    { value: "school", label: "School or parent communication" },
+    { value: "education", label: "Further education and study skills" },
+    { value: "business", label: "Business or self-employment" },
+    { value: "health", label: "Health and wellbeing" },
+    { value: "personal_finance", label: "Personal finance" },
+    { value: "community_development", label: "Community development" },
+    { value: "other", label: "Other life skill" },
+  ],
+} as const;
+
+type GoalScope = keyof typeof GOAL_CATEGORY_OPTIONS;
+
+function normalizeGoalSelection<T extends { goalScope: string; goalCategory: string }>(form: T): T {
+  const goalScope = form.goalScope in GOAL_CATEGORY_OPTIONS ? form.goalScope as GoalScope : "other";
+  const categories = GOAL_CATEGORY_OPTIONS[goalScope];
+  const goalCategory = categories.some((category) => category.value === form.goalCategory)
+    ? form.goalCategory
+    : categories[0].value;
+  return { ...form, goalScope, goalCategory };
+}
+
 function readRoadmapDraft() {
   try {
     const saved = sessionStorage.getItem(ROADMAP_DRAFT_KEY);
     if (!saved) return null;
     const parsed = JSON.parse(saved);
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? { ...initialForm, ...parsed }
+      ? normalizeGoalSelection({ ...initialForm, ...parsed })
       : null;
   } catch {
     try { sessionStorage.removeItem(ROADMAP_DRAFT_KEY); } catch { /* storage unavailable */ }
@@ -342,7 +441,7 @@ export default function RoadmapBuilder() {
       const context = saved.learnerContext;
       if (context) {
         const weeklyHours = Number(context.weeklyHours) || 7;
-        setForm((current) => ({
+        setForm((current) => normalizeGoalSelection({
           ...current,
           profileName: String(context.profileName ?? current.profileName),
           relationship: String(context.relationship ?? current.relationship),
@@ -613,8 +712,8 @@ export default function RoadmapBuilder() {
         {restoredDraft && accessState !== "signed_out" && accessState !== "loading" && <p className="text-sm font-bold text-green-700" role="status">
           Your form was restored after sign-in. Review it and submit to generate your roadmap.
         </p>}
-        <Notice kind="error">
-          {error}
+        {(error || errorDetails) && <Notice kind="error">
+          {error && <>{error}</>}
           {errorDetails && <div className="mt-2 text-sm font-normal" role="status">
             <p>Request status: {errorDetails.status}{errorDetails.upstreamStatus ? ` · Gemini status: ${errorDetails.upstreamStatus}` : ""}</p>
             {errorDetails.code && <p>Diagnostic code: {errorDetails.code}</p>}
@@ -623,7 +722,7 @@ export default function RoadmapBuilder() {
             {errorDetails.modelsTried && <p>Models tried: {errorDetails.modelsTried}</p>}
             {errorDetails.enableUrl && <a className="font-bold underline" href={errorDetails.enableUrl} target="_blank" rel="noreferrer">Check Generative Language API access</a>}
           </div>}
-        </Notice>
+        </Notice>}
         <Card className="p-5 space-y-3">
           <h2 className="font-black uppercase">Who is this goal for?</h2>
           <p className="text-sm text-muted-foreground">Choose a goal type. You can create separate plans for yourself or people you support.</p>
@@ -640,7 +739,7 @@ export default function RoadmapBuilder() {
               ["health", "Health", "Fitness, nutrition, sleep, or healthy routines"],
               ["travel", "Travel", "Safe independent travel or language preparation"],
               ["other", "Other", "Any meaningful goal not listed above"],
-            ].map(([value, label, description]) => <Button key={value} type="button" size="sm" variant={form.goalScope === value ? "default" : "outline"} onClick={() => setForm({ ...form, goalScope: value })} title={description}>{label}</Button>)}
+            ].map(([value, label, description]) => <Button key={value} type="button" size="sm" variant={form.goalScope === value ? "default" : "outline"} onClick={() => setForm((current) => normalizeGoalSelection({ ...current, goalScope: value }))} title={description}>{label}</Button>)}
           </div>
           <p className="text-xs text-muted-foreground">Selected: <strong>{form.goalScope}</strong></p>
         </Card>
@@ -714,14 +813,9 @@ export default function RoadmapBuilder() {
               </div>
               <Field label="What kind of goal is this?">
                 <select className={selectClass} value={form.goalCategory} onChange={(event) => setForm({ ...form, goalCategory: event.target.value })}>
-                  <option value="career">Career or job</option>
-                  <option value="communication">Communication or English speaking</option>
-                  <option value="confidence">Confidence and self-expression</option>
-                  <option value="travel">Independent travel</option>
-                  <option value="sales">Sales or customer communication</option>
-                  <option value="school">School or parent communication</option>
-                  <option value="business">Business or self-employment</option>
-                  <option value="other">Other life skill</option>
+                  {(GOAL_CATEGORY_OPTIONS[form.goalScope in GOAL_CATEGORY_OPTIONS ? form.goalScope as GoalScope : "other"] ?? GOAL_CATEGORY_OPTIONS.other).map((category) => (
+                    <option key={category.value} value={category.value}>{category.label}</option>
+                  ))}
                 </select>
               </Field>
               <Field label="Target date" hint="Choose a realistic date when you want to demonstrate the result.">
@@ -881,27 +975,6 @@ export default function RoadmapBuilder() {
                               message: "The evaluation could not be submitted.",
                             }}
                         />}
-                        {["youtube_feedback", "self_practice"].includes(activity.tool) && progressFor(milestone.id)?.status !== "skipped" && (
-                          <div className="mt-3 space-y-2 rounded border-2 border-muted p-3">
-                            <h4 className="font-black">AI Learning Lab evaluation</h4>
-                            <p className="text-sm text-muted-foreground">Complete the lesson and practice task above. Submit your answer here for immediate evaluation. If it does not meet the threshold, revise it and submit again.</p>
-                            <textarea className={textareaClass} rows={5} minLength={10} maxLength={4000} value={evidence.evidenceText} onChange={(event) => setEvidenceDrafts({ ...evidenceDrafts, [key]: { ...evidence, evidenceText: event.target.value } })} placeholder="Write your completed practice task here. Do not include passwords or sensitive personal information." />
-                            <Input type="url" value={evidence.evidenceUrl} onChange={(event) => setEvidenceDrafts({ ...evidenceDrafts, [key]: { ...evidence, evidenceUrl: event.target.value } })} placeholder="Optional HTTPS link to an existing public YouTube video" />
-                            <div className="grid gap-2 sm:grid-cols-[1fr_1fr]">
-                              <select className={selectClass} value={evaluationRefType} onChange={(event) => setEvaluationRefType(event.target.value as EvaluationReference["type"] | "")}>
-                                <option value="">No saved analyzer evaluation</option>
-                                <option value="concept">Concept evaluation</option>
-                                <option value="project">Project evaluation</option>
-                                <option value="custom">Custom evaluation</option>
-                              </select>
-                              <Input type="number" min={1} step={1} value={evaluationRefId} disabled={!evaluationRefType} onChange={(event) => setEvaluationRefId(event.target.value)} placeholder="Saved evaluation ID" />
-                            </div>
-                            {trustedReceiptIds.length > 0 && <p className="text-xs font-bold text-green-700">{trustedReceiptIds.length} verified analyzer result(s) ready to attach from your last analysis. The server validates ownership and the evaluator still reviews the results.</p>}
-                            {evaluationRefType && <p className="text-xs text-muted-foreground">The server verifies this saved evaluation belongs to your account and institution. Legacy saved records are treated as unverified evidence; no score is imported automatically.</p>}
-                            <Button size="sm" disabled={busy || evidence.evidenceText.trim().length < 10} onClick={() => submitAttempt(milestone.id, activity.id)}>Submit for AI evaluation</Button>
-                            <p className="text-xs text-muted-foreground">The AI Learning Lab scores your submission immediately. A below-threshold result includes specific retry guidance.</p>
-                          </div>
-                        )}
                         {activityAttempts.length > 0 && <ol className="space-y-2" aria-label={`${activity.title} attempts`}>
                           {activityAttempts.map((attempt) => {
                             const videoId = youtubeVideoId(attempt.evidence_url);

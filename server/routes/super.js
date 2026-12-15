@@ -15,6 +15,22 @@ import { handle, HttpError } from './admin.js';
 const uuid = z.string().uuid();
 const domain = z.string().trim().toLowerCase().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/, 'not a domain');
 const integrationKeys = PLATFORM_INTEGRATIONS.map((integration) => integration.key);
+const roadmapToolSuggestionInput = z.object({
+  toolName: z.string().trim().min(2).max(120),
+  whatItDoes: z.string().trim().min(10).max(2000),
+  helpfulForGoals: z.array(z.string().trim().min(2).max(80)).min(1).max(12),
+  learnerBenefit: z.string().trim().min(10).max(1000),
+  priority: z.enum(['high', 'medium', 'low']).default('medium'),
+  status: z.enum(['proposed', 'building', 'available', 'deferred']).default('proposed'),
+}).strict();
+const roadmapToolSuggestionPatch = roadmapToolSuggestionInput.partial().refine((value) => Object.keys(value).length > 0);
+const roadmapToolSuggestionColumns = `id::text AS id, tool_name AS "toolName", what_it_does AS "whatItDoes",
+  helpful_for_goals AS "helpfulForGoals", learner_benefit AS "learnerBenefit", priority, status,
+  created_by AS "createdBy", updated_by AS "updatedBy", created_at AS "createdAt", updated_at AS "updatedAt"`;
+const roadmapToolSuggestionOut = (row) => ({
+  ...row,
+  helpfulForGoals: row.helpfulForGoals ?? [],
+});
 
 async function parseIntegrationUrl(value) {
   try {
@@ -205,6 +221,79 @@ export function registerSuperRoutes(app) {
       reachable: result.reachable, authenticated: result.authenticated, statusCode: result.statusCode,
     }, null);
     res.json(result);
+  }));
+
+  app.get('/api/super/roadmap-tool-suggestions', sup, handle(async (_req, res) => {
+    const rows = await pgPool.query(
+      `SELECT ${roadmapToolSuggestionColumns} FROM roadmap_tool_suggestions
+        ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, created_at DESC`,
+    );
+    res.json(rows.rows.map(roadmapToolSuggestionOut));
+  }));
+
+  app.post('/api/super/roadmap-tool-suggestions', sup, handle(async (req, res) => {
+    const body = roadmapToolSuggestionInput.parse(req.body);
+    const goals = [...new Set(body.helpfulForGoals.map((goal) => goal.trim()).filter(Boolean))];
+    if (!goals.length) throw new HttpError(400, 'Add at least one goal area this tool supports');
+    let row;
+    try {
+      row = (await pgPool.query(
+        `INSERT INTO roadmap_tool_suggestions
+           (tool_name, what_it_does, helpful_for_goals, learner_benefit, priority, status, created_by, updated_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$7) RETURNING ${roadmapToolSuggestionColumns}`,
+        [body.toolName, body.whatItDoes, goals, body.learnerBenefit, body.priority, body.status, req.user.email],
+      )).rows[0];
+    } catch (error) {
+      if (error.code === '23505') throw new HttpError(409, 'A roadmap tool with this name already exists');
+      throw error;
+    }
+    await audit(req, 'create', 'roadmap_tool_suggestion', row.id, body, null);
+    res.status(201).json(roadmapToolSuggestionOut(row));
+  }));
+
+  app.patch('/api/super/roadmap-tool-suggestions/:id', sup, handle(async (req, res) => {
+    const id = z.string().regex(/^\d+$/).parse(req.params.id);
+    const changes = roadmapToolSuggestionPatch.parse(req.body);
+    const existing = (await pgPool.query(
+      `SELECT ${roadmapToolSuggestionColumns} FROM roadmap_tool_suggestions WHERE id = $1`, [id],
+    )).rows[0];
+    if (!existing) throw new HttpError(404, 'Roadmap tool suggestion not found');
+    const merged = roadmapToolSuggestionInput.parse({
+      toolName: existing.toolName,
+      whatItDoes: existing.whatItDoes,
+      helpfulForGoals: existing.helpfulForGoals,
+      learnerBenefit: existing.learnerBenefit,
+      priority: existing.priority,
+      status: existing.status,
+      ...changes,
+    });
+    const goals = [...new Set(merged.helpfulForGoals.map((goal) => goal.trim()).filter(Boolean))];
+    if (!goals.length) throw new HttpError(400, 'Add at least one goal area this tool supports');
+    let row;
+    try {
+      row = (await pgPool.query(
+        `UPDATE roadmap_tool_suggestions SET
+           tool_name = $2, what_it_does = $3, helpful_for_goals = $4, learner_benefit = $5,
+           priority = $6, status = $7, updated_by = $8, updated_at = NOW()
+         WHERE id = $1 RETURNING ${roadmapToolSuggestionColumns}`,
+        [id, merged.toolName, merged.whatItDoes, goals, merged.learnerBenefit, merged.priority, merged.status, req.user.email],
+      )).rows[0];
+    } catch (error) {
+      if (error.code === '23505') throw new HttpError(409, 'A roadmap tool with this name already exists');
+      throw error;
+    }
+    await audit(req, 'update', 'roadmap_tool_suggestion', id, changes, null);
+    res.json(roadmapToolSuggestionOut(row));
+  }));
+
+  app.delete('/api/super/roadmap-tool-suggestions/:id', sup, handle(async (req, res) => {
+    const id = z.string().regex(/^\d+$/).parse(req.params.id);
+    const result = await pgPool.query(
+      'DELETE FROM roadmap_tool_suggestions WHERE id = $1 RETURNING id, tool_name', [id],
+    );
+    if (!result.rowCount) throw new HttpError(404, 'Roadmap tool suggestion not found');
+    await audit(req, 'delete', 'roadmap_tool_suggestion', id, { toolName: result.rows[0].tool_name }, null);
+    res.status(204).end();
   }));
 
   app.get('/api/super/institutions', sup, handle(async (req, res) => {
