@@ -18,6 +18,15 @@ import { registerRoadmapRoutes } from './routes/roadmaps.js';
 import { registerFailedRequestRoutes, ensureFailedRequestsTable } from './routes/failedRequests.js';
 import { GEMINI_MODELS, resolveGeminiKey } from './lib/gemini.js';
 import { resolveEvaluationRequest, EvaluateRequestError } from './lib/evaluation-request.js';
+import {
+  DuplicateVideoError,
+  insertEvaluationWithClaim,
+  reserveEvaluationVideo,
+  releaseEvaluationVideoClaim,
+  resolveEvaluationAttemptId,
+  resolveEvaluationPhaseKey,
+} from './lib/evaluation-claims.js';
+import { extractYouTubeVideoId } from './lib/youtube-video-id.js';
 
 // Load environment variables from .env when running via node
 dotenv.config();
@@ -184,6 +193,48 @@ ${customPrompt}
       return res.json({ dryRun: true, promptText, apiConfig, evaluationType, evaluation_config: evaluationConfig });
     }
 
+    let evaluationAttemptId = null;
+    const phaseLinkedEvaluation = evaluationType !== 'custom' && req.body.videoType !== 'other';
+    if (phaseLinkedEvaluation) {
+      const videoId = extractYouTubeVideoId(videoUrl);
+      if (!videoId) {
+        return res.status(400).json({
+          error: { type: 'invalid_request', message: 'Enter a valid YouTube video URL.', status_code: 400, error_code: 'INVALID_VIDEO_URL' }
+        });
+      }
+
+      const phaseKey = await resolveEvaluationPhaseKey({
+        body: req.body,
+        institutionId: req.tenant.institutionId,
+        evaluationConfig,
+      });
+      if (!phaseKey) {
+        return res.status(400).json({
+          error: { type: 'invalid_request', message: 'Select a phase before evaluating this video.', status_code: 400, error_code: 'PHASE_REQUIRED' }
+        });
+      }
+
+      evaluationAttemptId = resolveEvaluationAttemptId(req.body.evaluationAttemptId, {
+        institutionId: req.tenant.institutionId,
+        userId: req.user.id,
+        phaseKey,
+        videoId,
+      });
+      if (!evaluationAttemptId) {
+        return res.status(400).json({
+          error: { type: 'invalid_request', message: 'Invalid evaluation attempt ID.', status_code: 400, error_code: 'INVALID_EVALUATION_ATTEMPT' }
+        });
+      }
+
+      await reserveEvaluationVideo({
+        institutionId: req.tenant.institutionId,
+        phaseKey,
+        videoId,
+        attemptId: evaluationAttemptId,
+        userId: req.user.id,
+      });
+    }
+
       contents = [
         {
           role: 'user',
@@ -306,6 +357,7 @@ ${customPrompt}
         parsed,
         metrics,
         gemini_key_source: geminiKeySource,
+        evaluation_attempt_id: evaluationAttemptId,
         evaluation_config: evaluationConfig,
         trusted_evaluation_receipt_id: trustedEvaluationReceiptId,
         error: null
@@ -420,12 +472,18 @@ ${customPrompt}
     }
   } catch (err) {
     console.error('evaluate error', err);
+    if (err instanceof DuplicateVideoError) {
+      return res.status(err.status).json({
+        error: { type: 'duplicate_video', message: err.message, status_code: err.status, error_code: err.code }
+      });
+    }
     res.status(500).json({ error: String(err) });
   }
 });
 
 // New endpoint to store evaluation results in PostgreSQL
 app.post('/store-evaluation', async (req, res) => {
+  let claimContext = null;
   try {
     const { userId, userEmail, videoUrl, videoType, evaluationData, videoDetails,selectedPhase,selectedVideoTitle, customPrompt, customContext } = req.body;
 
@@ -448,6 +506,45 @@ app.post('/store-evaluation', async (req, res) => {
 
     if (!userId || !userEmail || !videoUrl) {
       return res.status(400).json({ error: 'Missing required fields: userId, userEmail, videoUrl' });
+    }
+
+    if (videoType !== 'other') {
+      const videoId = extractYouTubeVideoId(videoUrl);
+      if (!videoId) {
+        return res.status(400).json({
+          error: { type: 'invalid_request', message: 'Enter a valid YouTube video URL.', status_code: 400, error_code: 'INVALID_VIDEO_URL' }
+        });
+      }
+
+      const phaseKey = await resolveEvaluationPhaseKey({
+        body: req.body,
+        institutionId: req.tenant.institutionId,
+      });
+      if (!phaseKey) {
+        return res.status(400).json({
+          error: { type: 'invalid_request', message: 'Select a phase before evaluating this video.', status_code: 400, error_code: 'PHASE_REQUIRED' }
+        });
+      }
+
+      const attemptId = resolveEvaluationAttemptId(req.body.evaluationAttemptId, {
+        institutionId: req.tenant.institutionId,
+        userId: req.user.id,
+        phaseKey,
+        videoId,
+      });
+      if (!attemptId) {
+        return res.status(400).json({
+          error: { type: 'invalid_request', message: 'Invalid evaluation attempt ID.', status_code: 400, error_code: 'INVALID_EVALUATION_ATTEMPT' }
+        });
+      }
+
+      claimContext = {
+        institutionId: req.tenant.institutionId,
+        phaseKey,
+        videoId,
+        attemptId,
+        userId: req.user.id,
+      };
     }
 
     // Store evaluation data in separate tables based on video type
@@ -687,7 +784,10 @@ app.post('/store-evaluation', async (req, res) => {
       });
       console.log('Executing concept evaluation database query with values:', values);
 
-      const result = await pgPool.query(query, values);
+      const result = await insertEvaluationWithClaim({ ...claimContext, videoType: 'concept', query, values });
+      if (result.alreadyStored) {
+        return res.json({ success: true, id: result.rows[0].id, message: 'Concept evaluation was already stored' });
+      }
       const evaluationId = result.rows[0].id;
       await tagEvaluation({
         videoType: 'concept', id: evaluationId, institutionId: req.tenant.institutionId,
@@ -882,7 +982,10 @@ app.post('/store-evaluation', async (req, res) => {
 
       //console.log('Executing project evaluation database query with values:', values);
 
-      const result = await pgPool.query(query, values);
+      const result = await insertEvaluationWithClaim({ ...claimContext, videoType: 'project', query, values });
+      if (result.alreadyStored) {
+        return res.json({ success: true, id: result.rows[0].id, message: 'Project evaluation was already stored' });
+      }
       const evaluationId = result.rows[0].id;
       await tagEvaluation({
         videoType: 'project', id: evaluationId, institutionId: req.tenant.institutionId,
@@ -1220,6 +1323,18 @@ app.post('/store-evaluation', async (req, res) => {
     }
   } catch (err) {
     console.error('Error storing evaluation:', err);
+    if (claimContext) {
+      await releaseEvaluationVideoClaim({
+        institutionId: claimContext.institutionId,
+        attemptId: claimContext.attemptId,
+        userId: claimContext.userId,
+      }).catch((releaseError) => console.error('Could not release failed evaluation claim:', releaseError.message));
+    }
+    if (err instanceof DuplicateVideoError) {
+      return res.status(err.status).json({
+        error: { type: 'duplicate_video', message: err.message, status_code: err.status, error_code: err.code }
+      });
+    }
     res.status(500).json({ error: String(err) });
   }
 });

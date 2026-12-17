@@ -27,6 +27,7 @@ ALTER TABLE IF EXISTS tbl_user_issues              DROP COLUMN IF EXISTS institu
 ALTER TABLE IF EXISTS tbl_failed_requests          DROP COLUMN IF EXISTS institution_id;
 
 DROP TABLE IF EXISTS audit_log;
+DROP TABLE IF EXISTS evaluation_video_claims;
 DROP TABLE IF EXISTS legacy_phase_name_map;
 DROP TABLE IF EXISTS video_assignments;
 DROP TABLE IF EXISTS prompt_templates;
