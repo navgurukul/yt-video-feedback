@@ -113,26 +113,26 @@ export const Header = () => {
   return (
     <>
       <header className="border-b-4 border-foreground bg-card relative">
-        <div className="container mx-auto flex items-center justify-between px-4 py-4">
-          <div className="flex items-center gap-4 md:gap-8">
-            <Link to="/" className="flex items-center gap-2 md:gap-3 group">
+        <div className="container mx-auto grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-4 2xl:grid-cols-[auto_minmax(0,1fr)_auto] 2xl:gap-4">
+          <div className="flex min-w-0 items-center gap-3 md:gap-4">
+            <Link to="/" className="group flex shrink-0 items-center gap-2 md:gap-3">
               <div className="bg-primary border-4 border-foreground p-2 shadow-brutal-sm group-hover:translate-x-1 group-hover:translate-y-1 group-hover:shadow-none group-hover:rotate-3 transition-all duration-300">
                 <MessageSquareQuote className="w-5 h-5 md:w-6 md:h-6 group-hover:scale-110 transition-transform" />
               </div>
-              <span className="text-lg md:text-2xl font-black uppercase tracking-tight group-hover:scale-105 transition-transform">
+              <span className="whitespace-nowrap text-lg font-black uppercase tracking-tight group-hover:scale-105 transition-transform md:text-xl 2xl:text-2xl">
                 Feedback<span className="text-primary">Hub</span> 💬
               </span>
             </Link>
             {/* Active institution (name + logo); switcher when the user has several */}
             {institution && (
-              <div className="hidden lg:flex items-center gap-2 border-2 border-foreground px-2 py-1 bg-background" title="Your institution">
+              <div className="hidden min-w-0 max-w-[180px] shrink items-center gap-2 border-2 border-foreground bg-background px-2 py-1 lg:flex" title={institution.name}>
                 {institution.logoUrl && (
-                  <img src={institution.logoUrl} alt="" className="h-6 w-6 object-contain" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
+                  <img src={institution.logoUrl} alt="" className="h-6 w-6 shrink-0 object-contain" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }} />
                 )}
                 {switchable && me && me.memberships.length > 1 ? (
                   <select
                     aria-label="Switch institution"
-                    className="bg-transparent font-bold text-sm focus:outline-none"
+                    className="min-w-0 max-w-[130px] truncate bg-transparent text-sm font-bold focus:outline-none"
                     value={institution.id}
                     onChange={(e) => switchInstitution(e.target.value)}
                   >
@@ -141,55 +141,33 @@ export const Header = () => {
                     ))}
                   </select>
                 ) : (
-                  <span className="font-bold text-sm">{institution.name}</span>
+                  <span className="min-w-0 max-w-[140px] truncate text-sm font-bold">{institution.name}</span>
                 )}
               </div>
             )}
-            {/* Desktop Navigation */}
-            <nav className="hidden md:flex gap-6">
-              <Link to="/" className="font-bold hover:text-primary hover:scale-105 transition-all">
-                Home
-              </Link>
-              <Link to="/video-analyzer" className="font-bold hover:text-primary hover:scale-105 transition-all">
-                Analyzer
-              </Link>
-              <Link to="/roadmap" className="font-bold hover:text-primary hover:scale-105 transition-all">
-                My Goal Achiever
-              </Link>
-              <Link to="/history" className="font-bold hover:text-primary hover:scale-105 transition-all">
-                History
-              </Link>
-              {canSeeAll && (
-                <Link to="/all-evaluations" className="font-bold hover:text-primary hover:scale-105 transition-all">
-                  All Evaluations
-                </Link>
-              )}
-              {canSeeAll && (
-                <Link to="/manual-evaluation" className="font-bold hover:text-primary hover:scale-105 transition-all">
-                  Manual Eval
-                </Link>
-              )}
-              {canSeeAll && <Link to="/roadmap-review" className="font-bold hover:text-primary hover:scale-105 transition-all">Roadmap reviews</Link>}
-              {canAdmin && (
-                <Link to="/admin" className="font-bold hover:text-primary hover:scale-105 transition-all">
-                  Admin
-                </Link>
-              )}
-              {isSuper && (
-                <Link to="/super-admin" className="font-bold hover:text-primary hover:scale-105 transition-all">
-                  Super Admin
-                </Link>
-              )}
-            </nav>
           </div>
+
+          {/* Desktop navigation */}
+          <nav className="hidden min-w-0 max-w-full flex-wrap content-center items-center justify-center gap-x-3 gap-y-1 px-2 2xl:flex">
+            <Link to="/" className="whitespace-nowrap text-sm font-bold hover:text-primary transition-colors">Home</Link>
+            <Link to="/video-analyzer" className="whitespace-nowrap text-sm font-bold hover:text-primary transition-colors">Analyzer</Link>
+            <Link to="/roadmap" className="whitespace-nowrap text-sm font-bold hover:text-primary transition-colors">My Goal Achiever</Link>
+            <Link to="/history" className="whitespace-nowrap text-sm font-bold hover:text-primary transition-colors">History</Link>
+            {canSeeAll && <Link to="/all-evaluations" className="whitespace-nowrap text-sm font-bold hover:text-primary transition-colors">All Evaluations</Link>}
+            {canAdmin && <Link to="/admin" className="whitespace-nowrap text-sm font-bold hover:text-primary transition-colors">Admin</Link>}
+            {isSuper && <Link to="/super-admin" className="whitespace-nowrap text-sm font-bold hover:text-primary transition-colors">Super Admin</Link>}
+          </nav>
           
-          <div className="flex items-center gap-2 md:gap-3">
+          <div className="flex shrink-0 items-center gap-2 md:gap-3">
             {/* Mobile Menu Toggle */}
             <Button 
               variant="outline" 
               size="sm"
               onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-              className="md:hidden"
+              className="2xl:hidden"
+              aria-label={isMobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
+              aria-expanded={isMobileMenuOpen}
+              aria-controls="mobile-navigation"
             >
               {isMobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </Button>
@@ -199,7 +177,7 @@ export const Header = () => {
               variant="outline" 
               size="sm" 
               onClick={handleApiKeyManagement}
-              className={`hidden md:flex gap-2 ${apiKey ? 'border-green-500 text-green-700 hover:bg-green-50' : 'border-orange-500 text-orange-700 hover:bg-orange-50'}`}
+              className={`hidden 2xl:flex gap-2 ${apiKey ? 'border-green-500 text-green-700 hover:bg-green-50' : 'border-orange-500 text-orange-700 hover:bg-orange-50'}`}
               title={apiKey ? "API Key Set - Click to Manage" : "No API Key - Click to Set"}
             >
               <Key className={`w-4 h-4 ${apiKey ? 'text-green-600' : 'text-orange-600'}`} />
@@ -213,7 +191,7 @@ export const Header = () => {
 
             {/* Desktop User Controls */}
             {user ? (
-              <div className="hidden md:flex items-center gap-3">
+              <div className="hidden 2xl:flex items-center gap-3">
                 <span className="font-bold text-sm truncate max-w-[150px]">
                   {user.email}
                 </span>
@@ -233,7 +211,7 @@ export const Header = () => {
                 size="sm" 
                 onClick={handleGoogleSignIn} 
                 disabled={loading}
-                className="hidden md:flex whitespace-nowrap"
+                className="hidden 2xl:flex whitespace-nowrap"
               >
                 {loading ? "Redirecting..." : "Sign in with Google"}
               </Button>
@@ -243,7 +221,7 @@ export const Header = () => {
 
         {/* Mobile Menu */}
         {isMobileMenuOpen && (
-          <div className="md:hidden border-t-4 border-foreground bg-card">
+          <div id="mobile-navigation" className="border-t-4 border-foreground bg-card 2xl:hidden">
             <nav className="container mx-auto px-4 py-4 flex flex-col gap-3">
               {/* Navigation Links */}
               <Link 
@@ -279,12 +257,6 @@ export const Header = () => {
                   All Evaluations
                 </Link>
               )}
-              {canSeeAll && (
-                <Link to="/manual-evaluation" className="font-bold hover:text-primary py-2 px-3 hover:bg-muted rounded transition-all" onClick={() => setIsMobileMenuOpen(false)}>
-                  Manual Evaluation
-                </Link>
-              )}
-              {canSeeAll && <Link to="/roadmap-review" className="font-bold hover:text-primary py-2 px-3 hover:bg-muted rounded transition-all" onClick={() => setIsMobileMenuOpen(false)}>Roadmap reviews</Link>}
               {canAdmin && (
                 <Link to="/admin" className="font-bold hover:text-primary py-2 px-3 hover:bg-muted rounded transition-all" onClick={() => setIsMobileMenuOpen(false)}>
                   Admin
