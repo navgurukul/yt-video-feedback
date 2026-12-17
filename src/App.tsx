@@ -16,6 +16,7 @@ import SuperAdminPage from "./pages/admin/SuperAdminPage";
 import { useEffect, useState, createContext } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import AuthGate from "@/components/AuthGate";
+import { TenantProvider } from "@/lib/tenant";
 
 const queryClient = new QueryClient();
 const YOUTUBE_AUTH_RETURN_KEY = "youtube_upload_return_to";
@@ -78,21 +79,23 @@ const App = () => {
     <QueryClientProvider client={queryClient}>
       <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <ApiKeyContext.Provider value={{ apiKey, setApiKey: handleSetApiKey }}>
-          <Routes>
-            <Route path="/privacy" element={<PrivacyPolicy />} />
-            <Route path="/roadmap" element={<RoadmapBuilder />} />
-            <Route path="/roadmap-review" element={<AuthGate><RoadmapReview /></AuthGate>} />
-            <Route path="/" element={<AuthGate><Index /></AuthGate>} />
-            <Route path="/video-analyzer" element={<AuthGate><VideoAnalyzer /></AuthGate>} />
-            <Route path="/history" element={<AuthGate><History /></AuthGate>} />
-            <Route path="/all-evaluations" element={<AuthGate><AllEvaluations /></AuthGate>} />
-            <Route path="/manual-evaluation" element={<AuthGate><ManualEvaluation /></AuthGate>} />
-            <Route path="/analysis-results" element={<AuthGate><AnalysisResults /></AuthGate>} />
-            <Route path="/yt-feedback" element={<AuthGate><YoutubeFeedback /></AuthGate>} />
-            <Route path="/admin" element={<AuthGate><AdminPage /></AuthGate>} />
-            <Route path="/super-admin" element={<AuthGate><SuperAdminPage /></AuthGate>} />
-            <Route path="*" element={<AuthGate><NotFound /></AuthGate>} />
-          </Routes>
+          <TenantProvider>
+            <Routes>
+              <Route path="/privacy" element={<PrivacyPolicy />} />
+              <Route path="/roadmap" element={<RoadmapBuilder />} />
+              <Route path="/roadmap-review" element={<AuthGate><RoadmapReview /></AuthGate>} />
+              <Route path="/" element={<AuthGate><Index /></AuthGate>} />
+              <Route path="/video-analyzer" element={<AuthGate><VideoAnalyzer /></AuthGate>} />
+              <Route path="/history" element={<AuthGate><History /></AuthGate>} />
+              <Route path="/all-evaluations" element={<AuthGate><AllEvaluations /></AuthGate>} />
+              <Route path="/manual-evaluation" element={<AuthGate><ManualEvaluation /></AuthGate>} />
+              <Route path="/analysis-results" element={<AuthGate><AnalysisResults /></AuthGate>} />
+              <Route path="/yt-feedback" element={<AuthGate><YoutubeFeedback /></AuthGate>} />
+              <Route path="/admin" element={<AuthGate><AdminPage /></AuthGate>} />
+              <Route path="/super-admin" element={<AuthGate><SuperAdminPage /></AuthGate>} />
+              <Route path="*" element={<AuthGate><NotFound /></AuthGate>} />
+            </Routes>
+          </TenantProvider>
         </ApiKeyContext.Provider>
       </BrowserRouter>
     </QueryClientProvider>
