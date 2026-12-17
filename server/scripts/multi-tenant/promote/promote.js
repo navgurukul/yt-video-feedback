@@ -20,7 +20,7 @@
 //   3. copies config from TEST (institutions, programs, phases, rubrics, prompts, videos, memberships),
 //      keeping the same UUIDs
 //   4. links every legacy row on the target to Navgurukul / phase / video / rubric (only unlinked rows)
-//   5. applies 05-legacy-name-mapping.sql, 06-auth.sql, 07-admin.sql
+//   5. applies 05-legacy-name-mapping.sql through 08-evaluation-video-claims.sql
 //   6. verifies (no unlinked rows, prompts byte-identical, ...)
 // Re-runnable. Undo with promote/down.sql (drops only the NEW tables and columns).
 import fs from 'fs';
@@ -143,8 +143,10 @@ try {
   const ids = { institutionId: ng.inst, programId: ng.prog, promptIds: { custom: custom?.id } };
   await backfillTenantLinks(dst, ids, present, log);
 
-  log('[5/6] 05-legacy-name-mapping.sql, 06-auth.sql, 07-admin.sql …');
-  for (const f of ['05-legacy-name-mapping.sql', '06-auth.sql', '07-admin.sql']) await dst.query(sql(f));
+  log('[5/6] Applying tenant support SQL …');
+  for (const f of ['05-legacy-name-mapping.sql', '06-auth.sql', '07-admin.sql', '08-evaluation-video-claims.sql']) {
+    await dst.query(sql(f));
+  }
 
   log('[6/6] Verifying …\n');
   const { pass, report } = await verify(dstRO, dstRO, ids);

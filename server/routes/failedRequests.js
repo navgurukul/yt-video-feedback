@@ -9,6 +9,7 @@
  */
 import { pgPool } from '../db.js';
 import { GEMINI_MODELS, resolveGeminiKey } from '../lib/gemini.js';
+import { releaseEvaluationVideoClaim } from '../lib/evaluation-claims.js';
 
 export async function ensureFailedRequestsTable() {
   try {
@@ -106,6 +107,15 @@ export function registerFailedRequestRoutes(app, { port }) {
          toJson(n.rubric), toJson(n.structuredreturnedconfig), toText(n.customPrompt), toText(n.customContext),
          toJson(sanitizeRequestPayload(n.requestPayload)), toText(n.errorType) || 'UNKNOWN_ERROR',
          toText(n.errorMessage) || 'Evaluation failed', req.tenant.institutionId]);
+      try {
+        await releaseEvaluationVideoClaim({
+          institutionId: req.tenant.institutionId,
+          attemptId: n.requestPayload?.evaluationAttemptId || req.body.evaluationAttemptId,
+          userId: req.user.id,
+        });
+      } catch (releaseError) {
+        console.warn('Could not release failed evaluation claim:', releaseError.message);
+      }
       res.status(201).json({ success: true, data: result.rows[0] });
     } catch (error) {
       console.error('Error creating failed request:', error);
@@ -229,6 +239,7 @@ export function registerFailedRequestRoutes(app, { port }) {
                 customContext: failedRequest.custom_context ?? requestPayload.customContext ?? null,
                 videoDetails: failedRequest.video_details ?? requestPayload.videoDetails ?? null,
                 videoAssignmentId: requestPayload.videoAssignmentId ?? null,
+                evaluationAttemptId: requestPayload.evaluationAttemptId ?? null,
               };
               const storeResponse = await fetch(`${self}/store-evaluation`, { method: 'POST', headers, body: JSON.stringify(storeBody) });
               const storeData = await storeResponse.json().catch(() => ({ success: true }));

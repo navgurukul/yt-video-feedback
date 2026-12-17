@@ -1,4 +1,4 @@
-import { useState, useEffect, useContext } from "react";
+import { useState, useEffect, useContext, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { Header } from "@/components/Header";
 import { Footer } from "@/components/Footer";
@@ -33,6 +33,15 @@ const GEMINI_MODELS = [
 ] as const;
 
 const API_BASE_URL = import.meta.env.VITE_EVAL_API_URL || import.meta.env.VITE_API_URL || 'http://localhost:3001';
+const DUPLICATE_VIDEO_ERROR: ErrorInfo = {
+  code: 'DUPLICATE_VIDEO',
+  title: 'Video already evaluated',
+  message: 'This YouTube video has already been submitted for this phase and cannot be evaluated again.',
+  severity: 'error',
+  suggestions: ['Choose a different video or select another phase.'],
+  retryable: false,
+  nextSteps: 'Use another YouTube video or select a different phase.',
+};
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const MAX_MODEL_PASSES = 3;
@@ -149,6 +158,7 @@ const VideoAnalyzer = () => {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisStatus, setAnalysisStatus] = useState("");
   const [isRubricGuideOpen, setIsRubricGuideOpen] = useState(false);
+  const evaluationAttemptIdRef = useRef<string | null>(null);
   
   // Syllabus for the signed-in user's institution (falls back to the built-in data if unavailable)
   const { config: syllabus, source: configSource, isLoading: configLoading } = useInstitutionConfig();
@@ -303,8 +313,9 @@ const VideoAnalyzer = () => {
 
       // With the institution syllabus, a retry is replayed through the server-side prompt path:
       // store the video id + evaluation kind instead of the client-built prompt.
-      const retryPayload: Record<string, unknown> = useServerPrompts
-        ? {
+      const retryPayload: Record<string, unknown> = {
+        ...(useServerPrompts
+          ? {
             ...failedPayload,
             promptbegining: null,
             rubric: null,
@@ -318,7 +329,9 @@ const VideoAnalyzer = () => {
                 ? (failedPayload.promptbegining === AbilityToExplainPrompt ? "ability_to_explain" : "accuracy")
                 : videoType === "project" ? "project" : "custom",
           }
-        : failedPayload;
+          : failedPayload),
+        evaluationAttemptId: failedPayload.evaluationAttemptId ?? evaluationAttemptIdRef.current,
+      };
       failedPayload = retryPayload;
 
       const requestBody = {
@@ -451,6 +464,8 @@ const VideoAnalyzer = () => {
       return;
     }
 
+    evaluationAttemptIdRef.current = crypto.randomUUID();
+
     // Start evaluation (call backend evaluate endpoint)
     setCelebrationMessage("Mission Started 🚀");
     setShowCelebration(true);
@@ -470,8 +485,16 @@ const VideoAnalyzer = () => {
         // let projectRubric: any = null;
         
         // Create payload with common fields
-        const payload = {
+        const submissionMetadata = {
           videoUrl,
+          evaluationAttemptId: evaluationAttemptIdRef.current,
+          selectedPhase,
+          videoAssignmentId: videoType === "concept" ? selectedConceptVideo?.id
+            : videoType === "project" ? selectedProjectVideo?.id
+            : null,
+        };
+        const payload = {
+          ...submissionMetadata,
           videoDetails: videoDetailsText,
         };
         
@@ -487,7 +510,7 @@ const VideoAnalyzer = () => {
           
           // First, get the accuracy evaluation
           const accuracyPayload = useServerPrompts
-            ? { videoUrl, videoAssignmentId: selectedConceptVideo?.id, evaluationKind: "accuracy", evaluationType: "accuracy", apiKey }
+            ? { ...submissionMetadata, evaluationKind: "accuracy", evaluationType: "accuracy", apiKey }
             : {  
           ...payload, 
           promptbegining: AccuracyPrompt,
@@ -553,6 +576,13 @@ const VideoAnalyzer = () => {
             console.error('Accuracy Evaluation API error', accuracyData);
             setShowCelebration(false);
             dismiss();
+
+            if (accuracyData?.error?.error_code === 'DUPLICATE_VIDEO') {
+              setErrorInfo(DUPLICATE_VIDEO_ERROR);
+              setError(DUPLICATE_VIDEO_ERROR.message);
+              setIsAnalyzing(false);
+              return;
+            }
             
             const httpStatus = accuracyResp?.status || 500;
             const formattedError = formatErrorInfo(
@@ -582,7 +612,7 @@ const VideoAnalyzer = () => {
 
           // Second, get the ability to explain evaluation
           const abilityPayload = useServerPrompts
-            ? { videoUrl, videoAssignmentId: selectedConceptVideo?.id, evaluationKind: "ability_to_explain", evaluationType: "ability", apiKey }
+            ? { ...submissionMetadata, evaluationKind: "ability_to_explain", evaluationType: "ability", apiKey }
             : {
             ...payload,
             rubric: abilityToExplainRubric,
@@ -631,6 +661,13 @@ const VideoAnalyzer = () => {
             console.error('Ability Evaluation API error', abilityData);
             setShowCelebration(false);
             dismiss(); // Dismiss the processing toast
+
+            if (abilityData?.error?.error_code === 'DUPLICATE_VIDEO') {
+              setErrorInfo(DUPLICATE_VIDEO_ERROR);
+              setError(DUPLICATE_VIDEO_ERROR.message);
+              setIsAnalyzing(false);
+              return;
+            }
             
             // Extract error info - this is a PARTIAL error since accuracy succeeded
             // Prioritize HTTP status code from response
@@ -681,7 +718,7 @@ const VideoAnalyzer = () => {
           const issues = [];
           
           const customPayload = useServerPrompts
-            ? { videoUrl, evaluationKind: "custom", customPrompt, customContext, evaluationType: "custom", apiKey }
+            ? { ...submissionMetadata, evaluationKind: "custom", customPrompt, customContext, evaluationType: "custom", apiKey }
             : {
             ...payload,
             promptbegining: CustomPrompt,
@@ -822,7 +859,7 @@ const VideoAnalyzer = () => {
           }
 
           const projectPayload = useServerPrompts
-            ? { videoUrl, videoAssignmentId: selectedProjectVideo?.id, evaluationKind: "project", evaluationType: "project", apiKey }
+            ? { ...submissionMetadata, evaluationKind: "project", evaluationType: "project", apiKey }
             : {
             ...payload,
             rubric: projectRubric,
@@ -885,6 +922,13 @@ const VideoAnalyzer = () => {
             console.error('Evaluation API error', data);
             setShowCelebration(false);
             dismiss(); // Dismiss the processing toast
+
+            if (data?.error?.error_code === 'DUPLICATE_VIDEO') {
+              setErrorInfo(DUPLICATE_VIDEO_ERROR);
+              setError(DUPLICATE_VIDEO_ERROR.message);
+              setIsAnalyzing(false);
+              return;
+            }
             
             // Extract and format error info - prioritize HTTP status
             const httpStatus = resp?.status || 500;
@@ -938,13 +982,12 @@ const VideoAnalyzer = () => {
               videoUrl,
               evaluationData: evaluationPayload,
               videoType,
+              evaluationAttemptId: evaluationAttemptIdRef.current,
               selectedPhase: videoType !== "other" ? selectedPhase : null,
               selectedVideoTitle: videoType === "concept" ? selectedVideoTitle : null,
               customPrompt: videoType === "other" ? customPrompt : null,
               customContext: videoType === "other" ? customContext : null,
-              videoAssignmentId: useServerPrompts
-                ? (videoType === "concept" ? selectedConceptVideo?.id : videoType === "project" ? selectedProjectVideo?.id : null) ?? null
-                : null
+              videoAssignmentId: submissionMetadata.videoAssignmentId ?? null,
             };
             
             const apiUrl = (import.meta.env.VITE_API_URL || 'http://localhost:3001') + '/store-evaluation';
@@ -957,14 +1000,28 @@ const VideoAnalyzer = () => {
 
             if (!response.ok) {
               const errorData = await response.json();
-              throw new Error(errorData.error || 'Failed to store evaluation');
+              if (errorData?.error?.error_code === 'DUPLICATE_VIDEO') {
+                setShowCelebration(false);
+                dismiss();
+                setErrorInfo(DUPLICATE_VIDEO_ERROR);
+                setError(DUPLICATE_VIDEO_ERROR.message);
+                setIsAnalyzing(false);
+                return;
+              }
+              throw new Error(typeof errorData?.error === 'string'
+                ? errorData.error
+                : errorData?.error?.message || 'Failed to store evaluation');
             }
 
             const result = await response.json();
           }
         } catch (dbErr) {
           console.warn('Failed to save evaluation to PostgreSQL:', dbErr);
-          // Don't return here - still navigate to results page even if DB save fails
+          setShowCelebration(false);
+          dismiss();
+          setError('We could not save this evaluation. Please try again.');
+          setIsAnalyzing(false);
+          return;
         }
 
         setTimeout(() => {
