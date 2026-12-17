@@ -9,6 +9,7 @@ import { Footer } from "@/components/Footer";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Pencil, Trash2 } from "lucide-react";
 import { api, errorText, AdminPermissions, InstitutionRow, linesToList } from "@/lib/adminApi";
 import { useTenant } from "@/lib/tenant";
 import { Badge, Field, Notice, SectionTitle, selectClass, textareaClass } from "./ui";
@@ -47,6 +48,273 @@ const ACTION_TOOLTIPS: Record<"canAdd" | "canEdit" | "canDelete", string> = {
   canEdit: "Allow the institution admin to change existing items.",
   canDelete: "Allow the institution admin to deactivate or remove items.",
 };
+
+interface PlatformIntegration {
+  key: string;
+  name: string;
+  description: string;
+  baseUrl: string;
+  enabled: boolean;
+  authType: "bearer" | "api_key_header" | "none";
+  authHeaderName: string;
+  modelName: string | null;
+  hasSecret: boolean;
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+
+interface IntegrationTestResult { reachable: boolean; authenticated: boolean | null; statusCode: number | null; message: string }
+interface RoadmapToolSuggestion {
+  id: string;
+  toolName: string;
+  whatItDoes: string;
+  helpfulForGoals: string[];
+  learnerBenefit: string;
+  priority: "high" | "medium" | "low";
+  status: "proposed" | "building" | "available" | "deferred";
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const EMPTY_TOOL_SUGGESTION = {
+  toolName: "",
+  whatItDoes: "",
+  helpfulForGoals: "",
+  learnerBenefit: "",
+  priority: "medium" as const,
+  status: "proposed" as const,
+};
+
+function RoadmapToolCatalog() {
+  const qc = useQueryClient();
+  const suggestions = useQuery({
+    queryKey: ["super", "roadmap-tool-suggestions"],
+    queryFn: () => api<RoadmapToolSuggestion[]>("/api/super/roadmap-tool-suggestions"),
+  });
+  const [form, setForm] = useState(EMPTY_TOOL_SUGGESTION);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const resetForm = () => {
+    setForm(EMPTY_TOOL_SUGGESTION);
+    setEditingId(null);
+  };
+
+  const save = async () => {
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const payload = { ...form, helpfulForGoals: linesToList(form.helpfulForGoals) };
+      await api(
+        editingId ? `/api/super/roadmap-tool-suggestions/${editingId}` : "/api/super/roadmap-tool-suggestions",
+        editingId ? "PATCH" : "POST",
+        payload,
+      );
+      await qc.invalidateQueries({ queryKey: ["super", "roadmap-tool-suggestions"] });
+      setNotice(editingId ? "Tool proposal updated." : "Tool proposal added.");
+      resetForm();
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally { setBusy(false); }
+  };
+
+  const edit = (suggestion: RoadmapToolSuggestion) => {
+    setEditingId(suggestion.id);
+    setForm({
+      toolName: suggestion.toolName,
+      whatItDoes: suggestion.whatItDoes,
+      helpfulForGoals: suggestion.helpfulForGoals.join("\n"),
+      learnerBenefit: suggestion.learnerBenefit,
+      priority: suggestion.priority,
+      status: suggestion.status,
+    });
+    setError(""); setNotice("");
+  };
+
+  const remove = async (suggestion: RoadmapToolSuggestion) => {
+    if (!window.confirm(`Delete the ${suggestion.toolName} proposal?`)) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api(`/api/super/roadmap-tool-suggestions/${suggestion.id}`, "DELETE");
+      await qc.invalidateQueries({ queryKey: ["super", "roadmap-tool-suggestions"] });
+      if (editingId === suggestion.id) resetForm();
+      setNotice("Tool proposal deleted.");
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <Card className="p-6 space-y-4">
+      <div>
+        <SectionTitle>Roadmap tool ideas</SectionTitle>
+        <p className="text-sm text-muted-foreground font-bold">A private super-admin catalog of integrations that could help learners make progress toward their goals. Current roadmap activities use video recording, upload, and evaluation.</p>
+      </div>
+      {error && <Notice kind="error">{error}</Notice>}
+      {notice && <Notice kind="ok">{notice}</Notice>}
+      {suggestions.isLoading && <p>Loading tool ideas…</p>}
+      {suggestions.isError && <Notice kind="error">{errorText(suggestions.error)}</Notice>}
+      <div className="grid gap-4 md:grid-cols-2">
+        <Field label="Tool name">
+          <Input value={form.toolName} maxLength={120} onChange={(event) => setForm({ ...form, toolName: event.target.value })} placeholder="e.g. Interview practice simulator" />
+        </Field>
+        <Field label="What it should do">
+          <textarea className={textareaClass} rows={3} maxLength={2000} value={form.whatItDoes} onChange={(event) => setForm({ ...form, whatItDoes: event.target.value })} />
+        </Field>
+        <Field label="Helpful for goals" hint="One goal area per line">
+          <textarea className={textareaClass} rows={3} maxLength={1000} value={form.helpfulForGoals} onChange={(event) => setForm({ ...form, helpfulForGoals: event.target.value })} placeholder="career\ncommunication" />
+        </Field>
+        <Field label="Expected learner benefit">
+          <textarea className={textareaClass} rows={3} maxLength={1000} value={form.learnerBenefit} onChange={(event) => setForm({ ...form, learnerBenefit: event.target.value })} />
+        </Field>
+        <Field label="Priority">
+          <select className={selectClass} value={form.priority} onChange={(event) => setForm({ ...form, priority: event.target.value as RoadmapToolSuggestion["priority"] })}>
+            <option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
+          </select>
+        </Field>
+        <Field label="Build status">
+          <select className={selectClass} value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value as RoadmapToolSuggestion["status"] })}>
+            <option value="proposed">Proposed</option><option value="building">Building</option><option value="available">Available</option><option value="deferred">Deferred</option>
+          </select>
+        </Field>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" disabled={busy || form.toolName.trim().length < 2 || form.whatItDoes.trim().length < 10 || linesToList(form.helpfulForGoals).length === 0 || form.learnerBenefit.trim().length < 10} onClick={() => void save()}>
+          {busy ? "Saving…" : editingId ? "Save changes" : "Add tool idea"}
+        </Button>
+        {editingId && <Button type="button" variant="outline" disabled={busy} onClick={resetForm}>Cancel edit</Button>}
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead><tr className="border-b-4 border-foreground text-left">
+            <th className="p-2">Tool</th><th className="p-2">What it does</th><th className="p-2">Helpful for goals</th>
+            <th className="p-2">Learner benefit</th><th className="p-2">Priority / status</th><th className="p-2">Actions</th>
+          </tr></thead>
+          <tbody>
+            {(suggestions.data ?? []).map((suggestion) => <tr key={suggestion.id} className="border-b border-muted align-top">
+              <td className="p-2 font-bold">{suggestion.toolName}</td>
+              <td className="p-2 min-w-64 whitespace-pre-wrap">{suggestion.whatItDoes}</td>
+              <td className="p-2 min-w-40">{suggestion.helpfulForGoals.join(", ")}</td>
+              <td className="p-2 min-w-56 whitespace-pre-wrap">{suggestion.learnerBenefit}</td>
+              <td className="p-2"><Badge tone={suggestion.priority === "high" ? "warn" : "muted"}>{suggestion.priority}</Badge><div className="mt-1 capitalize">{suggestion.status}</div></td>
+              <td className="p-2"><div className="flex gap-2">
+                <Button type="button" size="sm" variant="outline" disabled={busy} title="Edit tool idea" onClick={() => edit(suggestion)}><Pencil className="h-4 w-4" aria-hidden="true" /><span className="sr-only">Edit</span></Button>
+                <Button type="button" size="sm" variant="outline" disabled={busy} title="Delete tool idea" onClick={() => void remove(suggestion)}><Trash2 className="h-4 w-4" aria-hidden="true" /><span className="sr-only">Delete</span></Button>
+              </div></td>
+            </tr>)}
+            {!suggestions.isLoading && !suggestions.isError && !suggestions.data?.length && <tr><td className="p-3 text-muted-foreground" colSpan={6}>No tool ideas have been added.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}
+
+function IntegrationCard({
+  integration,
+  busy,
+  save,
+}: {
+  integration: PlatformIntegration;
+  busy: boolean;
+  save: (key: string, body: Record<string, unknown>) => Promise<void>;
+}) {
+  const [baseUrl, setBaseUrl] = useState(integration.baseUrl);
+  const [enabled, setEnabled] = useState(integration.enabled);
+  const [authType, setAuthType] = useState<PlatformIntegration["authType"]>(integration.authType);
+  const [authHeaderName, setAuthHeaderName] = useState(integration.authHeaderName);
+  const [modelName, setModelName] = useState(integration.modelName ?? "");
+  const [secret, setSecret] = useState("");
+  const [removeSecret, setRemoveSecret] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<IntegrationTestResult | null>(null);
+  const [testError, setTestError] = useState("");
+
+  const testConnection = async () => {
+    setTesting(true); setTestError(""); setTestResult(null);
+    try {
+      setTestResult(await api<IntegrationTestResult>(`/api/super/integrations/${integration.key}/test`, "POST", {}));
+    } catch (cause) { setTestError(errorText(cause)); }
+    finally { setTesting(false); }
+  };
+
+  return (
+    <Card className="p-5 space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-lg font-black">{integration.name}</h3>
+          <p className="text-sm text-muted-foreground">{integration.description}</p>
+        </div>
+        <label className="inline-flex items-center gap-2 font-bold">
+          <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
+          Enabled
+        </label>
+      </div>
+      <div className="grid gap-4 md:grid-cols-2">
+        <Field label="API base URL" hint="Use HTTPS. Do not include credentials, query parameters, or API keys in the URL.">
+          <Input type="url" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" />
+        </Field>
+        <Field label="Authentication">
+          <select className={selectClass} value={authType} onChange={(event) => setAuthType(event.target.value as PlatformIntegration["authType"])}>
+            <option value="bearer">Bearer token</option>
+            <option value="api_key_header">API key in header</option>
+            <option value="none">No authentication</option>
+          </select>
+        </Field>
+        {authType === "api_key_header" && (
+          <Field label="Credential header name" hint="For example: x-api-key">
+            <Input value={authHeaderName} onChange={(event) => setAuthHeaderName(event.target.value)} placeholder="x-api-key" />
+          </Field>
+        )}
+        {integration.key === "deepseek" && (
+          <Field label="Model name" hint="Provider model identifier. Defaults to deepseek-chat if blank.">
+            <Input value={modelName} onChange={(event) => setModelName(event.target.value)} placeholder="deepseek-chat" />
+          </Field>
+        )}
+        {authType !== "none" && (
+          <Field label={integration.hasSecret ? "Replace API credential (optional)" : "API credential"} hint={integration.hasSecret ? "A credential is saved. Leave blank to keep it; it cannot be viewed again." : "Stored encrypted; never returned by the API."}>
+            <Input type="password" autoComplete="new-password" value={secret} onChange={(event) => { setSecret(event.target.value); setRemoveSecret(false); }} placeholder={integration.hasSecret ? "Saved credential is masked" : "Enter credential"} />
+            {integration.hasSecret && (
+              <label className="mt-2 inline-flex items-center gap-2 text-sm font-bold">
+                <input type="checkbox" checked={removeSecret} onChange={(event) => { setRemoveSecret(event.target.checked); setSecret(""); }} />
+                Remove saved credential
+              </label>
+            )}
+          </Field>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs text-muted-foreground">
+          {integration.updatedAt ? `Updated by ${integration.updatedBy ?? "Superadmin"} · ${new Date(integration.updatedAt).toLocaleString()}` : "Not configured"}
+          {integration.hasSecret && !removeSecret ? " · credential saved" : ""}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" disabled={busy || testing || !integration.updatedAt} onClick={() => void testConnection()}>
+            {testing ? "Testing…" : "Test saved connection"}
+          </Button>
+          <Button disabled={busy || !baseUrl.trim() || (enabled && authType !== "none" && !integration.hasSecret && !secret.trim()) || (removeSecret && enabled && authType !== "none")} onClick={() => {
+            setTestResult(null); setTestError("");
+            return save(integration.key, {
+              baseUrl: baseUrl.trim(), enabled, authType, authHeaderName: authHeaderName.trim() || "Authorization",
+              ...(integration.key === "deepseek" ? { modelName: modelName.trim() } : {}),
+              ...(secret.trim() ? { secret: secret.trim() } : {}), ...(removeSecret ? { removeSecret: true } : {}),
+            });
+          }}>
+            {busy ? "Saving…" : "Save integration"}
+          </Button>
+        </div>
+      </div>
+      {testResult && <p role="status" className={`text-sm font-bold ${testResult.reachable && testResult.authenticated !== false ? "text-green-700" : "text-amber-700"}`}>
+        {testResult.message}{testResult.statusCode ? ` (HTTP ${testResult.statusCode})` : ""}
+      </p>}
+      {testError && <p role="alert" className="text-sm font-bold text-destructive">{testError}</p>}
+      {!integration.updatedAt && <p className="text-xs text-muted-foreground">Save settings before running the connection test. The test does not send arbitrary URLs or display provider response bodies.</p>}
+    </Card>
+  );
+}
 
 function PermissionRow({ row, busy, save }: {
   row: InstitutionRow;
@@ -131,6 +399,7 @@ export default function SuperAdminPage() {
   const { me, switchInstitution } = useTenant();
   const qc = useQueryClient();
   const list = useQuery({ queryKey: ["super", "institutions"], enabled: !!me?.isSuperAdmin, queryFn: () => api<InstitutionRow[]>("/api/super/institutions") });
+  const integrations = useQuery({ queryKey: ["super", "integrations"], enabled: !!me?.isSuperAdmin, queryFn: () => api<PlatformIntegration[]>("/api/super/integrations") });
 
   const [form, setForm] = useState({ name: "", slug: "", type: "college", domains: "", adminEmail: "", cloneFrom: "" });
   const [slugTouched, setSlugTouched] = useState(false);
@@ -177,6 +446,27 @@ export default function SuperAdminPage() {
         </div>
         <Notice kind="error">{error}</Notice>
         <Notice kind="ok">{notice}</Notice>
+
+        <Card className="p-6 space-y-4">
+          <div>
+            <SectionTitle>Platform integrations</SectionTitle>
+            <p className="text-sm text-muted-foreground font-bold">Shared API endpoints for all institutions. Credentials are encrypted on the server and can only be replaced or removed.</p>
+          </div>
+          {integrations.isLoading && <p>Loading integrations…</p>}
+          {integrations.isError && <Notice kind="error">{errorText(integrations.error)}</Notice>}
+          <div className="grid gap-4">
+            {(integrations.data ?? []).map((integration) => (
+              <IntegrationCard key={`${integration.key}:${integration.updatedAt ?? "new"}`} integration={integration} busy={busy} save={async (key, body) => {
+                await run(async () => {
+                  await api(`/api/super/integrations/${key}`, "PUT", body);
+                  return `${integration.name} settings saved.`;
+                });
+              }} />
+            ))}
+          </div>
+        </Card>
+
+        <RoadmapToolCatalog />
 
         <div className="grid gap-3 sm:grid-cols-4">
           {[["Institutions", rows.length], ["Students", totals.students], ["Evaluations", totals.evaluations], ["AI tokens (30 days)", totals.tokens.toLocaleString()]].map(([l, v]) => (

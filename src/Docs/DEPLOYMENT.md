@@ -236,6 +236,7 @@ Static Hosting                    Server Hosting
 2. Add production URLs:
    - Site URL: `https://your-frontend-domain.com`
    - Redirect URLs: `https://your-frontend-domain.com/**`
+3. For local Google OAuth testing, add the exact local app origin to Redirect URLs, for example `http://localhost:3000/**` (and `http://localhost:8080/**` if using Vite's default port). Keep the Site URL set to production; the local origin must be explicitly allowlisted or Supabase can fall back to the Site URL after OAuth.
 
 ### Update Backend CORS
 

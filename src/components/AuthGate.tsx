@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useContext, useCallback } from "react";
+import { Link } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import ApiKeyModal from "@/components/ApiKeyModal";
@@ -95,7 +96,10 @@ const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
   const startGoogle = async () => {
     try {
-      await supabase.auth.signInWithOAuth({ provider: "google", options: { redirectTo: window.location.href } });
+      await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: window.location.href, scopes: "https://www.googleapis.com/auth/youtube.upload" },
+      });
     } catch (err) {
       console.error("AuthGate: signInWithOAuth error", err);
     }
@@ -118,6 +122,7 @@ const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
           <div className="flex gap-4 justify-center">
             <Button variant="outline" onClick={startGoogle}>Sign in with Google</Button>
           </div>
+          <Link className="mt-4 inline-block font-bold underline" to="/roadmap">Explore My Goal Achiever</Link>
         </div>
       </div>
     );
@@ -145,6 +150,7 @@ const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
             {access === "error" && <Button onClick={loadMe}>Try again</Button>}
             <Button variant="outline" onClick={signOut}>Use another account</Button>
           </div>
+          {access === "not_enrolled" && <Link className="mt-4 inline-block font-bold underline" to="/roadmap">Use the public learner roadmap</Link>}
         </div>
       </div>
     );

@@ -4,6 +4,7 @@
  */
 
 import { Github, Twitter, Linkedin } from "lucide-react";
+import { Link } from "react-router-dom";
 import { useTenant } from "@/lib/tenant";
 
 /**
@@ -26,7 +27,14 @@ export const Footer = () => {
           <p className="font-bold">
             © 2026 {institution ? `${institution.name} · ` : ""}YT VIDEO FEEDBACK. All rights reserved.
           </p>
-          {showNavgurukulLinks && <div className="flex gap-4">
+          <div className="flex flex-col items-center gap-4 sm:flex-row">
+            <nav aria-label="Legal and support" className="flex flex-wrap justify-center gap-x-5 gap-y-2 text-sm font-bold">
+              <Link className="underline underline-offset-4" to="/privacy">Privacy</Link>
+              <a className="underline underline-offset-4" href="https://www.navgurukul.org/donate" target="_blank" rel="noopener noreferrer">
+                Donate to Navgurukul
+              </a>
+            </nav>
+            {showNavgurukulLinks && <div className="flex gap-4">
             <a
               href="https://github.com/navgurukul"
               target="_blank"
@@ -51,7 +59,8 @@ export const Footer = () => {
             >
               <Linkedin className="w-5 h-5" />
             </a>
-          </div>}
+            </div>}
+          </div>
         </div>
       </div>
     </footer>

@@ -25,7 +25,7 @@ const AnalysisResults = () => {
   const analysisId = searchParams.get('id');
   const stateData = location.state;
   
-  const { videoUrl, evaluationMethod, rubric, evaluation, videoType, selectedPhase, selectedVideoTitle, customPrompt, customContext } = stateData || {};
+  const { videoUrl, evaluationMethod, rubric, evaluation, videoType, selectedPhase, selectedVideoTitle, customPrompt, customContext, evaluationRef, trustedEvaluationReceiptIds } = stateData || {};
   
   const [showDetailedResults, setShowDetailedResults] = useState(videoType === 'project');
   const [savedAnalysisId, setSavedAnalysisId] = useState<string | null>(null);
@@ -437,7 +437,7 @@ const AnalysisResults = () => {
       <main className="container mx-auto px-4 py-12 flex-1">
         {/* Back Button */}
         <MotionWrapper delay={0} direction="left">
-          <motion.div whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }}>
+          <motion.div className="flex flex-wrap gap-3" whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.99 }}>
             <Button
               onClick={() => navigate("/video-analyzer")}
               variant="outline"
@@ -447,6 +447,16 @@ const AnalysisResults = () => {
               <ArrowLeft className="w-5 h-5 mr-2" />
               New Analysis
             </Button>
+            {(evaluationRef?.id && evaluationRef?.type || trustedEvaluationReceiptIds?.length > 0) && (
+              <Button
+                onClick={() => navigate("/roadmap", { state: { evaluationRef, trustedEvaluationReceiptIds } })}
+                variant="default"
+                size="lg"
+                className="mb-8"
+              >
+                Attach to learning roadmap
+              </Button>
+            )}
           </motion.div>
         </MotionWrapper>
 

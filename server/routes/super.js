@@ -2,14 +2,58 @@
  * Super-admin API (/api/super/*): institutions across the platform.
  */
 import { z } from 'zod';
+import fetch from 'node-fetch';
+import https from 'node:https';
 import { pgPool } from '../db.js';
 import { requireRole, clearMembershipCache } from '../middleware/auth.js';
 import { cloneInstitutionConfig, invalidateConfig } from '../lib/config.js';
 import { audit } from '../lib/audit.js';
+import { decryptSecret, encryptSecret } from '../lib/crypto.js';
+import { PLATFORM_INTEGRATIONS, resolvePublicHttpsTarget } from '../lib/platform-integrations.js';
 import { handle, HttpError } from './admin.js';
 
 const uuid = z.string().uuid();
 const domain = z.string().trim().toLowerCase().regex(/^[a-z0-9.-]+\.[a-z]{2,}$/, 'not a domain');
+const integrationKeys = PLATFORM_INTEGRATIONS.map((integration) => integration.key);
+const roadmapToolSuggestionInput = z.object({
+  toolName: z.string().trim().min(2).max(120),
+  whatItDoes: z.string().trim().min(10).max(2000),
+  helpfulForGoals: z.array(z.string().trim().min(2).max(80)).min(1).max(12),
+  learnerBenefit: z.string().trim().min(10).max(1000),
+  priority: z.enum(['high', 'medium', 'low']).default('medium'),
+  status: z.enum(['proposed', 'building', 'available', 'deferred']).default('proposed'),
+}).strict();
+const roadmapToolSuggestionPatch = roadmapToolSuggestionInput.partial().refine((value) => Object.keys(value).length > 0);
+const roadmapToolSuggestionColumns = `id::text AS id, tool_name AS "toolName", what_it_does AS "whatItDoes",
+  helpful_for_goals AS "helpfulForGoals", learner_benefit AS "learnerBenefit", priority, status,
+  created_by AS "createdBy", updated_by AS "updatedBy", created_at AS "createdAt", updated_at AS "updatedAt"`;
+const roadmapToolSuggestionOut = (row) => ({
+  ...row,
+  helpfulForGoals: row.helpfulForGoals ?? [],
+});
+
+async function parseIntegrationUrl(value) {
+  try {
+    const { url } = await resolvePublicHttpsTarget(value);
+    if (url.hostname === 'localhost' || url.hostname.endsWith('.local')) throw new Error();
+    return url.toString().replace(/\/$/, '');
+  } catch (error) {
+    throw new HttpError(400, error.message || 'API URL must use a public HTTPS hostname');
+  }
+}
+
+const integrationPayload = (row) => ({
+  key: row.integration_key,
+  baseUrl: row.base_url,
+  enabled: row.enabled,
+  authType: row.auth_type,
+  authHeaderName: row.auth_header_name,
+  modelName: row.model_name,
+  hasSecret: Boolean(row.secret_encrypted),
+  environmentCredentialConfigured: row.integration_key === 'deepseek' && Boolean((process.env.DEEPSEEK_API_KEY || '').trim()),
+  updatedBy: row.updated_by,
+  updatedAt: row.updated_at,
+});
 
 const InstitutionIn = z.object({
   name: z.string().trim().min(2).max(200),
@@ -52,6 +96,205 @@ const out = (r) => ({
 
 export function registerSuperRoutes(app) {
   const sup = requireRole('super_admin');
+
+  app.get('/api/super/integrations', sup, handle(async (req, res) => {
+    const result = await pgPool.query('SELECT * FROM platform_integrations');
+    const saved = new Map(result.rows.map((row) => [row.integration_key, row]));
+    res.json(PLATFORM_INTEGRATIONS.map((integration) => {
+      const row = saved.get(integration.key);
+      return row
+        ? { ...integration, ...integrationPayload(row) }
+        : { ...integration, baseUrl: '', enabled: false, authType: 'bearer', authHeaderName: 'Authorization', modelName: null, hasSecret: false, environmentCredentialConfigured: integration.key === 'deepseek' && Boolean((process.env.DEEPSEEK_API_KEY || '').trim()), updatedBy: null, updatedAt: null };
+    }));
+  }));
+
+  app.put('/api/super/integrations/:key', sup, handle(async (req, res) => {
+    const key = z.enum(integrationKeys).parse(req.params.key);
+    const body = z.object({
+      baseUrl: z.string().trim().url().max(2000),
+      enabled: z.boolean(),
+      authType: z.enum(['bearer', 'api_key_header', 'none']),
+      authHeaderName: z.string().trim().min(1).max(100).regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/, 'invalid HTTP header name'),
+      modelName: z.string().trim().max(100).optional(),
+      secret: z.string().max(4096).optional(),
+      removeSecret: z.boolean().default(false),
+    }).strict().parse(req.body);
+    const baseUrl = await parseIntegrationUrl(body.baseUrl);
+    if (body.authType === 'none' && body.secret) throw new HttpError(400, 'A secret cannot be supplied when auth type is none');
+    if (body.removeSecret && body.secret) throw new HttpError(400, 'Replace or remove the secret, not both');
+
+    const existing = (await pgPool.query(
+      'SELECT secret_encrypted FROM platform_integrations WHERE integration_key = $1', [key],
+    )).rows[0];
+    const nextSecret = body.authType === 'none' || body.removeSecret ? null : body.secret?.trim()
+      ? encryptSecret(body.secret.trim())
+      : existing?.secret_encrypted ?? null;
+    const hasEnvironmentSecret = key === 'deepseek' && Boolean((process.env.DEEPSEEK_API_KEY || '').trim());
+    if (body.authType !== 'none' && body.enabled && !nextSecret && !hasEnvironmentSecret) {
+      throw new HttpError(400, 'Save an API credential before enabling this integration');
+    }
+
+    const row = (await pgPool.query(
+      `INSERT INTO platform_integrations
+         (integration_key, base_url, enabled, auth_type, auth_header_name, model_name, secret_encrypted, updated_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT (integration_key) DO UPDATE SET
+         base_url = EXCLUDED.base_url,
+         enabled = EXCLUDED.enabled,
+         auth_type = EXCLUDED.auth_type,
+         auth_header_name = EXCLUDED.auth_header_name,
+         model_name = EXCLUDED.model_name,
+         secret_encrypted = EXCLUDED.secret_encrypted,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = NOW()
+       RETURNING *`,
+      [key, baseUrl, body.enabled, body.authType, body.authHeaderName, body.modelName || null, nextSecret, req.user.email],
+    )).rows[0];
+    await audit(req, 'update', 'platform_integration', key, {
+      baseUrl, enabled: body.enabled, authType: body.authType, modelName: body.modelName || null,
+      hasSecret: Boolean(nextSecret), environmentCredentialConfigured: hasEnvironmentSecret,
+      secretChanged: Boolean(body.secret?.trim() || body.removeSecret),
+    }, null);
+    res.json({ ...PLATFORM_INTEGRATIONS.find((integration) => integration.key === key), ...integrationPayload(row) });
+  }));
+
+  app.post('/api/super/integrations/:key/test', sup, handle(async (req, res) => {
+    const key = z.enum(integrationKeys).parse(req.params.key);
+    const row = (await pgPool.query(
+      `SELECT integration_key, base_url, auth_type, auth_header_name, secret_encrypted
+         FROM platform_integrations WHERE integration_key = $1`, [key],
+    )).rows[0];
+    if (!row) throw new HttpError(404, 'Save this integration before testing it');
+
+    let target;
+    const configuredBase = row.base_url.endsWith('/') ? row.base_url : `${row.base_url}/`;
+    const testUrl = key === 'deepseek'
+      ? new URL('models', configuredBase).toString()
+      : row.base_url;
+    try { target = await resolvePublicHttpsTarget(testUrl); }
+    catch (error) { throw new HttpError(400, error.message || 'Configured URL is not safe to test'); }
+
+    const headers = { Accept: 'application/json, text/plain, */*' };
+    const environmentSecret = key === 'deepseek' ? (process.env.DEEPSEEK_API_KEY || '').trim() : '';
+    const secret = environmentSecret || decryptSecret(row.secret_encrypted);
+    const credentialSource = environmentSecret ? 'environment' : secret ? 'superadmin_setting' : null;
+    if (row.auth_type === 'bearer' && secret) headers[row.auth_header_name || 'Authorization'] = `Bearer ${secret}`;
+    if (row.auth_type === 'api_key_header' && secret) headers[row.auth_header_name] = secret;
+    const agent = new https.Agent({
+      lookup: (_hostname, options, callback) => {
+        const opts = typeof options === 'object' && options !== null ? options : {};
+        const done = typeof options === 'function' ? options : callback;
+        if (opts.all) done(null, [{ address: target.address.address, family: target.address.family }]);
+        else done(null, target.address.address, target.address.family);
+      },
+    });
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    let result;
+    try {
+      const response = await fetch(target.url, { method: 'GET', headers, redirect: 'error', agent, signal: controller.signal, size: 1024 });
+      const authenticated = response.status === 401 || response.status === 403 ? false : response.ok ? true : null;
+      result = {
+        reachable: true,
+        authenticated,
+        statusCode: response.status,
+        message: response.ok
+          ? 'The configured endpoint responded successfully.'
+          : authenticated === false
+            ? 'The endpoint is reachable, but it rejected the configured credentials.'
+            : response.status === 404 || response.status === 405
+              ? 'The host is reachable; this base path does not provide a successful GET response.'
+              : 'The endpoint responded, but returned an unsuccessful status.',
+      };
+      response.body?.destroy();
+    } catch (error) {
+      if (error.name === 'AbortError') {
+        result = { reachable: false, authenticated: null, statusCode: null, message: 'Connection test timed out after 8 seconds.' };
+      } else {
+        result = { reachable: false, authenticated: null, statusCode: null, message: 'Could not connect to the configured endpoint. Check the URL and provider availability.' };
+      }
+    } finally {
+      clearTimeout(timeout);
+      agent.destroy();
+    }
+    await audit(req, 'test_connection', 'platform_integration', key, {
+      reachable: result.reachable, authenticated: result.authenticated, statusCode: result.statusCode,
+    }, null);
+    res.json(result);
+  }));
+
+  app.get('/api/super/roadmap-tool-suggestions', sup, handle(async (_req, res) => {
+    const rows = await pgPool.query(
+      `SELECT ${roadmapToolSuggestionColumns} FROM roadmap_tool_suggestions
+        ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, created_at DESC`,
+    );
+    res.json(rows.rows.map(roadmapToolSuggestionOut));
+  }));
+
+  app.post('/api/super/roadmap-tool-suggestions', sup, handle(async (req, res) => {
+    const body = roadmapToolSuggestionInput.parse(req.body);
+    const goals = [...new Set(body.helpfulForGoals.map((goal) => goal.trim()).filter(Boolean))];
+    if (!goals.length) throw new HttpError(400, 'Add at least one goal area this tool supports');
+    let row;
+    try {
+      row = (await pgPool.query(
+        `INSERT INTO roadmap_tool_suggestions
+           (tool_name, what_it_does, helpful_for_goals, learner_benefit, priority, status, created_by, updated_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$7) RETURNING ${roadmapToolSuggestionColumns}`,
+        [body.toolName, body.whatItDoes, goals, body.learnerBenefit, body.priority, body.status, req.user.email],
+      )).rows[0];
+    } catch (error) {
+      if (error.code === '23505') throw new HttpError(409, 'A roadmap tool with this name already exists');
+      throw error;
+    }
+    await audit(req, 'create', 'roadmap_tool_suggestion', row.id, body, null);
+    res.status(201).json(roadmapToolSuggestionOut(row));
+  }));
+
+  app.patch('/api/super/roadmap-tool-suggestions/:id', sup, handle(async (req, res) => {
+    const id = z.string().regex(/^\d+$/).parse(req.params.id);
+    const changes = roadmapToolSuggestionPatch.parse(req.body);
+    const existing = (await pgPool.query(
+      `SELECT ${roadmapToolSuggestionColumns} FROM roadmap_tool_suggestions WHERE id = $1`, [id],
+    )).rows[0];
+    if (!existing) throw new HttpError(404, 'Roadmap tool suggestion not found');
+    const merged = roadmapToolSuggestionInput.parse({
+      toolName: existing.toolName,
+      whatItDoes: existing.whatItDoes,
+      helpfulForGoals: existing.helpfulForGoals,
+      learnerBenefit: existing.learnerBenefit,
+      priority: existing.priority,
+      status: existing.status,
+      ...changes,
+    });
+    const goals = [...new Set(merged.helpfulForGoals.map((goal) => goal.trim()).filter(Boolean))];
+    if (!goals.length) throw new HttpError(400, 'Add at least one goal area this tool supports');
+    let row;
+    try {
+      row = (await pgPool.query(
+        `UPDATE roadmap_tool_suggestions SET
+           tool_name = $2, what_it_does = $3, helpful_for_goals = $4, learner_benefit = $5,
+           priority = $6, status = $7, updated_by = $8, updated_at = NOW()
+         WHERE id = $1 RETURNING ${roadmapToolSuggestionColumns}`,
+        [id, merged.toolName, merged.whatItDoes, goals, merged.learnerBenefit, merged.priority, merged.status, req.user.email],
+      )).rows[0];
+    } catch (error) {
+      if (error.code === '23505') throw new HttpError(409, 'A roadmap tool with this name already exists');
+      throw error;
+    }
+    await audit(req, 'update', 'roadmap_tool_suggestion', id, changes, null);
+    res.json(roadmapToolSuggestionOut(row));
+  }));
+
+  app.delete('/api/super/roadmap-tool-suggestions/:id', sup, handle(async (req, res) => {
+    const id = z.string().regex(/^\d+$/).parse(req.params.id);
+    const result = await pgPool.query(
+      'DELETE FROM roadmap_tool_suggestions WHERE id = $1 RETURNING id, tool_name', [id],
+    );
+    if (!result.rowCount) throw new HttpError(404, 'Roadmap tool suggestion not found');
+    await audit(req, 'delete', 'roadmap_tool_suggestion', id, { toolName: result.rows[0].tool_name }, null);
+    res.status(204).end();
+  }));
 
   app.get('/api/super/institutions', sup, handle(async (req, res) => {
     res.json((await pgPool.query(`${STATS_SQL} ORDER BY i.created_at`)).rows.map(out));
