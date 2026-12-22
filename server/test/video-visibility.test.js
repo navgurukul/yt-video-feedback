@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   VISIBILITY_REJECTION, visibilityRejectionResult, visibilityCheckEnabled, fetchPrivacyStatus, isPublic,
-  visibilityGate, clearVisibilityMemory, VisibilityCheckUnavailable, YOUTUBE_VIDEOS_ENDPOINT,
+  visibilityGate, clearVisibilityMemory, VisibilityCheckUnavailable, YOUTUBE_VIDEOS_ENDPOINT, resolveYouTubeKey,
 } from '../lib/video-visibility.js';
 import { clearLanguageCheckMemory, isRejection, rejectionCodeOf } from '../lib/language-check.js';
 import { runSubmissionChecks } from '../lib/submission-checks.js';
@@ -41,6 +41,13 @@ test('YouTube call: videos.list, part=status, the video id and the key; nothing 
   assert.ok(seenInit.signal, 'the call has a timeout');
 });
 
+test('the key: YOUTUBE_API_KEY first, else the institution\'s Gemini key', () => {
+  assert.deepEqual(resolveYouTubeKey({ envKey: ' yt-key ', fallbackKey: 'gemini-key-x' }), { apiKey: 'yt-key', source: 'YOUTUBE_API_KEY' });
+  assert.deepEqual(resolveYouTubeKey({ envKey: '', fallbackKey: 'gemini-key-x' }), { apiKey: 'gemini-key-x', source: 'gemini-key' });
+  assert.deepEqual(resolveYouTubeKey({ envKey: undefined, fallbackKey: ' gemini-key-x ' }), { apiKey: 'gemini-key-x', source: 'gemini-key' });
+  assert.deepEqual(resolveYouTubeKey({ envKey: '  ', fallbackKey: null }), { apiKey: null, source: null });
+});
+
 test('privacy status: public, unlisted, private, missing video', async () => {
   for (const s of ['public', 'unlisted', 'private']) {
     assert.equal(await fetchPrivacyStatus({ videoId: 'v', apiKey: KEY, fetchImpl: youtube(s) }), s);
@@ -54,10 +61,12 @@ test('privacy status: public, unlisted, private, missing video', async () => {
 
 test('YouTube cannot answer → VisibilityCheckUnavailable, and the key never appears in the error', async () => {
   const cases = [
-    { apiKey: '', fetchImpl: youtube('public'), match: /YOUTUBE_API_KEY is not set/ },
-    { apiKey: undefined, fetchImpl: youtube('public'), match: /YOUTUBE_API_KEY is not set/ },
-    { apiKey: KEY, fetchImpl: answer(403, { error: { errors: [{ reason: 'quotaExceeded' }] } }), match: /YouTube answered 403 \(quotaExceeded\)/ },
-    { apiKey: KEY, fetchImpl: answer(400, { error: { errors: [{ reason: 'keyInvalid' }] } }), match: /YouTube answered 400 \(keyInvalid\)/ },
+    { apiKey: '', fetchImpl: youtube('public'), match: /set YOUTUBE_API_KEY in server\/\.env/ },
+    { apiKey: undefined, fetchImpl: youtube('public'), match: /set YOUTUBE_API_KEY in server\/\.env/ },
+    { apiKey: KEY, fetchImpl: answer(403, { error: { errors: [{ reason: 'quotaExceeded' }] } }), match: /YouTube answered 403 \(quotaExceeded\) using YOUTUBE_API_KEY - the YouTube Data API daily quota is used up/ },
+    { apiKey: KEY, fetchImpl: answer(400, { error: { errors: [{ reason: 'keyInvalid' }] } }), match: /YouTube answered 400 \(keyInvalid\) using YOUTUBE_API_KEY - check that "YouTube Data API v3" is enabled/ },
+    { apiKey: KEY, keySource: 'gemini-key', fetchImpl: answer(403, { error: { status: 'PERMISSION_DENIED', errors: [{ reason: 'accessNotConfigured' }], details: [{ reason: 'SERVICE_DISABLED' }] } }),
+      match: /YouTube answered 403 \(accessNotConfigured, PERMISSION_DENIED, SERVICE_DISABLED\) using gemini-key - the Gemini key cannot use the YouTube Data API: enable "YouTube Data API v3"/ },
     { apiKey: KEY, fetchImpl: answer(503, null), match: /YouTube answered 503/ },
     { apiKey: KEY, fetchImpl: async () => { throw Object.assign(new Error(`getaddrinfo ENOTFOUND ?key=${KEY}`), { name: 'TypeError' }); }, match: /could not be reached \(TypeError\)/ },
     { apiKey: KEY, fetchImpl: async () => { throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); }, match: /timed out/ },
@@ -68,7 +77,7 @@ test('YouTube cannot answer → VisibilityCheckUnavailable, and the key never ap
     const env = process.env.YOUTUBE_API_KEY;
     delete process.env.YOUTUBE_API_KEY;
     try {
-      await assert.rejects(fetchPrivacyStatus({ videoId: 'v', apiKey: c.apiKey, fetchImpl: c.fetchImpl }), (e) => {
+      await assert.rejects(fetchPrivacyStatus({ videoId: 'v', apiKey: c.apiKey, keySource: c.keySource, fetchImpl: c.fetchImpl }), (e) => {
         assert.ok(e instanceof VisibilityCheckUnavailable);
         assert.equal(e.code, 'VISIBILITY_CHECK_UNAVAILABLE');
         assert.match(e.message, c.match);

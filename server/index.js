@@ -30,7 +30,7 @@ import { extractYouTubeVideoId } from './lib/youtube-video-id.js';
 import {
   languageCheckEnabled, resolveEvaluationProgram, inScope, runLanguageCheck, isRejection, rejectionCodeOf,
 } from './lib/language-check.js';
-import { visibilityCheckEnabled, fetchPrivacyStatus } from './lib/video-visibility.js';
+import { visibilityCheckEnabled, fetchPrivacyStatus, resolveYouTubeKey } from './lib/video-visibility.js';
 import { runSubmissionChecks } from './lib/submission-checks.js';
 
 // Load environment variables from .env when running via node
@@ -327,7 +327,10 @@ ${customPrompt}
             institutionId,
             attemptId: evaluationAttemptId,
             videoId: submissionChecks.videoId,
-            fetchStatus: () => fetchPrivacyStatus({ videoId: submissionChecks.videoId }),
+            fetchStatus: () => {
+              const { apiKey: youtubeKey, source: keySource } = resolveYouTubeKey({ fallbackKey: effectiveApiKey });
+              return fetchPrivacyStatus({ videoId: submissionChecks.videoId, apiKey: youtubeKey, keySource });
+            },
             runLanguage: () => runLanguageCheck({ ai, model, videoUrl }),
           });
         } catch (e) {
@@ -336,8 +339,8 @@ ${customPrompt}
           return res.status(424).json({
             error: {
               type: 'visibility_check_unavailable',
-              message: 'We could not confirm on YouTube that this video is Public, so it was not evaluated. Please try again in a few minutes.',
-              reason: e.message, // for staff; the browser shows `message`
+              message: `We could not confirm on YouTube that this video is Public, so it was not evaluated. Please try again in a few minutes. (For your admin: ${e.message})`,
+              reason: e.message, // never contains the key (see lib/video-visibility.js)
               status_code: 424,
               error_code: 'VISIBILITY_CHECK_UNAVAILABLE',
             },

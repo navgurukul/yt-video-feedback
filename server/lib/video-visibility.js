@@ -17,7 +17,10 @@
  * video to Public, the next try is checked afresh.
  *
  * Configuration (server env):
- *   YOUTUBE_API_KEY      an API key of a Google Cloud project with the YouTube Data API v3 on
+ *   YOUTUBE_API_KEY      an API key of a Google Cloud project with the YouTube Data API v3 on.
+ *                        When it is not set, the institution's Gemini key is used instead: it is
+ *                        also a Google Cloud API key, and works if the YouTube Data API v3 is
+ *                        enabled in that key's project (and the key is not limited to Gemini).
  *   VISIBILITY_CHECK=off turns the check off everywhere (default: on)
  *
  * The API key travels only in the request URL: never log the URL.
@@ -50,14 +53,28 @@ export class VisibilityCheckUnavailable extends Error {
 
 export const YOUTUBE_VIDEOS_ENDPOINT = 'https://www.googleapis.com/youtube/v3/videos';
 
+/** The key for the YouTube call: YOUTUBE_API_KEY, else the institution's Gemini key. */
+export function resolveYouTubeKey({ envKey = process.env.YOUTUBE_API_KEY, fallbackKey = null } = {}) {
+  const own = typeof envKey === 'string' ? envKey.trim() : '';
+  if (own) return { apiKey: own, source: 'YOUTUBE_API_KEY' };
+  const fb = typeof fallbackKey === 'string' ? fallbackKey.trim() : '';
+  if (fb) return { apiKey: fb, source: 'gemini-key' };
+  return { apiKey: null, source: null };
+}
+
+// YouTube's answers that mean "this key cannot use the YouTube Data API", not "YouTube is down".
+const KEY_PROBLEMS = /accessNotConfigured|SERVICE_DISABLED|API_KEY_SERVICE_BLOCKED|keyInvalid|API_KEY_INVALID|forbidden|ipRefererBlocked|API_KEY_HTTP_REFERRER_BLOCKED|API_KEY_IP_ADDRESS_BLOCKED/;
+
 /**
  * The video's privacyStatus, lower-cased ('public', 'unlisted', 'private', …), or 'not_found'
  * when YouTube returns no video for the id. Throws VisibilityCheckUnavailable when YouTube
  * cannot answer. Error messages never contain the key.
  */
-export async function fetchPrivacyStatus({ videoId, apiKey = process.env.YOUTUBE_API_KEY, fetchImpl = globalThis.fetch, timeoutMs = 8000 }) {
+export async function fetchPrivacyStatus({ videoId, apiKey = process.env.YOUTUBE_API_KEY, keySource = 'YOUTUBE_API_KEY', fetchImpl = globalThis.fetch, timeoutMs = 8000 }) {
   if (!videoId) return 'not_found';
-  if (!apiKey || !String(apiKey).trim()) throw new VisibilityCheckUnavailable('YOUTUBE_API_KEY is not set on the server');
+  if (!apiKey || !String(apiKey).trim()) {
+    throw new VisibilityCheckUnavailable('No key for the YouTube Data API: set YOUTUBE_API_KEY in server/.env (and restart the server)');
+  }
   const url = `${YOUTUBE_VIDEOS_ENDPOINT}?part=status&id=${encodeURIComponent(videoId)}&key=${encodeURIComponent(String(apiKey).trim())}`;
   let res;
   try {
@@ -67,8 +84,19 @@ export async function fetchPrivacyStatus({ videoId, apiKey = process.env.YOUTUBE
   }
   if (!res.ok) {
     let reason = '';
-    try { reason = (await res.json())?.error?.errors?.[0]?.reason || ''; } catch { /* no body */ }
-    throw new VisibilityCheckUnavailable(`YouTube answered ${res.status}${reason ? ` (${reason})` : ''}`, { status: res.status });
+    try {
+      const err = (await res.json())?.error;
+      reason = [err?.errors?.[0]?.reason, err?.status, ...(Array.isArray(err?.details) ? err.details.map((d) => d?.reason) : [])]
+        .filter((r) => typeof r === 'string' && /^[A-Za-z_]{2,60}$/.test(r)).filter((r, i, a) => a.indexOf(r) === i).join(', ');
+    } catch { /* no body */ }
+    let hint = '';
+    if (KEY_PROBLEMS.test(reason) || res.status === 403) {
+      hint = keySource === 'gemini-key'
+        ? ' - the Gemini key cannot use the YouTube Data API: enable "YouTube Data API v3" in its Google Cloud project, or set YOUTUBE_API_KEY in server/.env'
+        : ' - check that "YouTube Data API v3" is enabled for this key\'s Google Cloud project and that the key allows it';
+      if (/quotaExceeded|dailyLimitExceeded|rateLimitExceeded/.test(reason)) hint = ' - the YouTube Data API daily quota is used up';
+    }
+    throw new VisibilityCheckUnavailable(`YouTube answered ${res.status}${reason ? ` (${reason})` : ''} using ${keySource}${hint}`, { status: res.status });
   }
   let data;
   try { data = await res.json(); } catch { throw new VisibilityCheckUnavailable('YouTube returned an unreadable answer'); }

@@ -11,7 +11,7 @@ import { audit } from '../lib/audit.js';
 import { resolveGeminiKey, loadAssignment, videoDetailsFor, runPrompt, composePrompt, GEMINI_MODELS } from '../lib/gemini.js';
 import { GoogleGenAI } from '@google/genai';
 import { languageCheckEnabled, resolveEvaluationProgram, inScope, runLanguageCheck } from '../lib/language-check.js';
-import { visibilityCheckEnabled, fetchPrivacyStatus } from '../lib/video-visibility.js';
+import { visibilityCheckEnabled, fetchPrivacyStatus, resolveYouTubeKey } from '../lib/video-visibility.js';
 import { runSubmissionChecks } from '../lib/submission-checks.js';
 import { extractYouTubeVideoId } from '../lib/youtube-video-id.js';
 
@@ -498,7 +498,10 @@ export function registerAdminRoutes(app) {
             institutionId: inst(req),
             attemptId: null, // a test is never remembered
             videoId,
-            fetchStatus: () => fetchPrivacyStatus({ videoId }),
+            fetchStatus: () => {
+              const { apiKey: youtubeKey, source: keySource } = resolveYouTubeKey({ fallbackKey: key });
+              return fetchPrivacyStatus({ videoId, apiKey: youtubeKey, keySource });
+            },
             runLanguage: () => runLanguageCheck({ ai: new GoogleGenAI({ apiKey: key }), model, videoUrl: b.videoUrl }),
           });
         } catch (e) {
