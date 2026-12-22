@@ -9,6 +9,8 @@ import { loadConfig, invalidateConfig, validateRubric, validatePrompt } from '..
 import { encryptSecret, decryptSecret, maskSecret } from '../lib/crypto.js';
 import { audit } from '../lib/audit.js';
 import { resolveGeminiKey, loadAssignment, videoDetailsFor, runPrompt, composePrompt, GEMINI_MODELS } from '../lib/gemini.js';
+import { GoogleGenAI } from '@google/genai';
+import { languageCheckEnabled, resolveEvaluationProgram, inScope, languageGate, runLanguageCheck, rejectionResult } from '../lib/language-check.js';
 
 // ---- helpers ------------------------------------------------------------------
 export class HttpError extends Error {
@@ -478,6 +480,21 @@ export function registerAdminRoutes(app) {
     const { key, source } = await resolveGeminiKey(inst(req), b.apiKey);
     if (!key) throw new HttpError(400, 'No Gemini API key: set one in institution settings or send apiKey.');
     const started = Date.now();
+    // The same mandatory language check as a learner's evaluation, for the programs in scope.
+    if (p.kind !== 'custom' && languageCheckEnabled()) {
+      const programInfo = await resolveEvaluationProgram({ body: { videoAssignmentId: b.videoAssignmentId }, institutionId: inst(req) });
+      if (programInfo && inScope(programInfo)) {
+        const model = b.model || GEMINI_MODELS[0];
+        const gate = await languageGate({ institutionId: inst(req), attemptId: null, videoId: null,
+          run: () => runLanguageCheck({ ai: new GoogleGenAI({ apiKey: key }), model, videoUrl: b.videoUrl }) });
+        if (!gate.accepted) {
+          await audit(req, 'test', 'prompt', id, { videoUrl: b.videoUrl, videoAssignmentId: b.videoAssignmentId, keySource: source, languageRejected: true });
+          const parsed = rejectionResult();
+          return res.json({ promptText, keySource: source, latencyMs: Date.now() - started, model, text: JSON.stringify(parsed), parsed,
+            languageCheck: { mainSpokenLanguage: gate.answer?.main_spoken_language ?? null, hasSpokenExplanation: gate.answer?.has_spoken_explanation ?? null } });
+        }
+      }
+    }
     const out = await runPrompt({ apiKey: key, model: b.model, videoUrl: b.videoUrl, promptText, generationConfig: p.generation_config });
     await audit(req, 'test', 'prompt', id, { videoUrl: b.videoUrl, videoAssignmentId: b.videoAssignmentId, keySource: source });
     res.json({ promptText, keySource: source, latencyMs: Date.now() - started, ...out });

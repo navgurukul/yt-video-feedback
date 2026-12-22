@@ -69,6 +69,12 @@ const Index = () => {
       });
 
       const result = await response.json().catch(() => ({ success: false, error: { message: 'Unable to retry this request' } }));
+      if (result?.status === 'rejected') {
+        // Not in English (server language check): not evaluated, and the failed request is gone.
+        await refreshFailedRequests(userEmail);
+        toast({ title: 'The video is not in English.', description: 'Please re-submit the video in English. English is accepted at any level, from A1 to C2.' });
+        return;
+      }
 
       if (!response.ok || !result.success) {
         const message = (result?.error?.message || '').toLowerCase();

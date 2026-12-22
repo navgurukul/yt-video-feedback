@@ -27,6 +27,9 @@ import {
   resolveEvaluationPhaseKey,
 } from './lib/evaluation-claims.js';
 import { extractYouTubeVideoId } from './lib/youtube-video-id.js';
+import {
+  languageCheckEnabled, resolveEvaluationProgram, inScope, languageGate, runLanguageCheck, rejectionResult, isRejection,
+} from './lib/language-check.js';
 
 // Load environment variables from .env when running via node
 dotenv.config();
@@ -235,6 +238,15 @@ ${customPrompt}
       });
     }
 
+    // Mandatory language check (lib/language-check.js): only for the programs in scope, before
+    // any evaluation. The program is looked up here (database), the check runs with the
+    // Gemini call below so its errors are handled like any other Gemini error.
+    let languageCheckFor = null;
+    if (phaseLinkedEvaluation && languageCheckEnabled()) {
+      const programInfo = await resolveEvaluationProgram({ body: req.body, institutionId: req.tenant.institutionId, evaluationConfig });
+      if (programInfo && inScope(programInfo)) languageCheckFor = { videoId: extractYouTubeVideoId(videoUrl), program: programInfo.programName };
+    }
+
       contents = [
         {
           role: 'user',
@@ -261,6 +273,44 @@ ${customPrompt}
     let finishReason = null;
 
     try {
+
+      if (languageCheckFor) {
+        const gate = await languageGate({
+          institutionId: req.tenant.institutionId,
+          attemptId: evaluationAttemptId,
+          videoId: languageCheckFor.videoId,
+          run: () => runLanguageCheck({ ai, model, videoUrl }),
+        });
+        if (!gate.accepted) {
+          // Not evaluated: the exact rejection, nothing stored, the video released for a new attempt.
+          console.log(`[language-check] rejected: institution=${req.tenant.institutionId} program="${languageCheckFor.program}" attempt=${evaluationAttemptId} language=${gate.answer?.main_spoken_language ?? 'unknown'} spoken=${gate.answer?.has_spoken_explanation}`);
+          await releaseEvaluationVideoClaim({ institutionId: req.tenant.institutionId, attemptId: evaluationAttemptId, userId: req.user.id })
+            .catch((e) => console.error('[language-check] could not release the video claim:', e.message));
+          const rejection = rejectionResult();
+          return res.json({
+            raw: JSON.stringify(rejection),
+            text: JSON.stringify(rejection),
+            parsed: rejection,
+            language_check: { main_spoken_language: gate.answer?.main_spoken_language ?? null, has_spoken_explanation: gate.answer?.has_spoken_explanation ?? null },
+            metrics: {
+              api_latency_ms: Date.now() - startTime,
+              prompt_tokens: gate.usage?.promptTokenCount || null,
+              completion_tokens: gate.usage?.candidatesTokenCount || null,
+              total_tokens: gate.usage?.totalTokenCount || null,
+              finish_reason: 'LANGUAGE_REJECTED',
+              model_version: model,
+              timestamp: requestTimestamp.toISOString(),
+              raw_usage_metadata: gate.usage || null,
+              http_status: 200,
+            },
+            gemini_key_source: geminiKeySource,
+            evaluation_attempt_id: evaluationAttemptId,
+            evaluation_config: evaluationConfig,
+            trusted_evaluation_receipt_id: null,
+            error: null,
+          });
+        }
+      }
 
       // Call the streaming API using @google/genai SDK
       const response = await ai.models.generateContentStream({
@@ -506,6 +556,14 @@ app.post('/store-evaluation', async (req, res) => {
 
     if (!userId || !userEmail || !videoUrl) {
       return res.status(400).json({ error: 'Missing required fields: userId, userEmail, videoUrl' });
+    }
+
+    // A language rejection is not an evaluation (lib/language-check.js): never store it.
+    const er = evaluationData?.evaluation_result;
+    if (isRejection(er) || isRejection(er?.accuracy) || isRejection(er?.abilityToExplain)) {
+      return res.status(422).json({
+        error: { type: 'video_not_in_english', message: 'A video that was not evaluated (not in English) cannot be stored.', status_code: 422, error_code: 'VIDEO_NOT_IN_ENGLISH' }
+      });
     }
 
     if (videoType !== 'other') {

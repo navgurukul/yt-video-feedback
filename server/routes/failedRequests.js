@@ -10,6 +10,7 @@
 import { pgPool } from '../db.js';
 import { GEMINI_MODELS, resolveGeminiKey } from '../lib/gemini.js';
 import { releaseEvaluationVideoClaim } from '../lib/evaluation-claims.js';
+import { isRejection } from '../lib/language-check.js';
 
 export async function ensureFailedRequestsTable() {
   try {
@@ -221,6 +222,15 @@ export function registerFailedRequestRoutes(app, { port }) {
             if (response.ok && !data.error) {
               if (!data.parsed) {
                 return res.status(502).json({ success: false, status: 'failed', error: { type: 'EMPTY_RESULT', message: 'Gemini returned empty result' } });
+              }
+              if (isRejection(data.parsed)) {
+                // The video is not in English (lib/language-check.js): not evaluated, nothing stored,
+                // and nothing left to retry. The learner submits a new video.
+                await pgPool.query(`DELETE FROM public.tbl_failed_requests WHERE id = $1`, [id]);
+                return res.status(422).json({
+                  success: false, status: 'rejected', result: data.parsed,
+                  error: { type: 'VIDEO_NOT_IN_ENGLISH', message: `${data.parsed.reason} ${data.parsed.resubmission_message}` },
+                });
               }
               const storeBody = {
                 userId: failedRequest.user_id || req.user.id,

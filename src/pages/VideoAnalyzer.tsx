@@ -43,6 +43,26 @@ const DUPLICATE_VIDEO_ERROR: ErrorInfo = {
   nextSteps: 'Use another YouTube video or select a different phase.',
 };
 
+// Mandatory language check (server/lib/language-check.js): for programs in scope, a video whose
+// main spoken explanation is not in English is not evaluated; the server returns this result.
+const LANGUAGE_REJECTED_ERROR: ErrorInfo = {
+  code: 'VIDEO_NOT_IN_ENGLISH',
+  title: 'The video is not in English.',
+  message: 'Please re-submit the video in English. English is accepted at any level, from A1 to C2.',
+  severity: 'warning',
+  suggestions: [
+    'Record your explanation again, speaking in English. Simple English is fine.',
+    'Technical terms or names in another language are fine; the explanation itself should be in English.',
+  ],
+  retryable: false,
+  nextSteps: 'Upload the new video to YouTube and submit its link.',
+};
+const isLanguageRejection = (result: unknown): boolean => {
+  if (!result || typeof result !== 'object') return false;
+  const r = result as Record<string, unknown>;
+  return r.submission_status === 'REJECTED' && r.evaluation_performed === false;
+};
+
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const MAX_MODEL_PASSES = 3;
 const PASS_BACKOFF_MS = [2000, 4000];
@@ -588,6 +608,15 @@ const VideoAnalyzer = () => {
           }
 
           const accuracyEvaluation = accuracyData?.parsed ?? accuracyData;
+          if (isLanguageRejection(accuracyEvaluation)) {
+            // Not evaluated: nothing is stored and no second evaluation is requested.
+            setShowCelebration(false);
+            dismiss();
+            setErrorInfo(LANGUAGE_REJECTED_ERROR);
+            setError(`${LANGUAGE_REJECTED_ERROR.title} ${LANGUAGE_REJECTED_ERROR.message}`);
+            setIsAnalyzing(false);
+            return;
+          }
           console.log('Evaluation Response:', JSON.stringify({ accuracy: accuracyEvaluation }, null, 2));
 
           // Check if accuracy evaluation failed
@@ -676,6 +705,15 @@ const VideoAnalyzer = () => {
           }
 
           const abilityEvaluation = abilityData?.parsed ?? abilityData;
+          if (isLanguageRejection(abilityEvaluation)) {
+            // Not evaluated: nothing is stored and no second evaluation is requested.
+            setShowCelebration(false);
+            dismiss();
+            setErrorInfo(LANGUAGE_REJECTED_ERROR);
+            setError(`${LANGUAGE_REJECTED_ERROR.title} ${LANGUAGE_REJECTED_ERROR.message}`);
+            setIsAnalyzing(false);
+            return;
+          }
 
           if (abilityError || !abilityResp?.ok) {
             console.error('Ability Evaluation API error', abilityData);
@@ -980,6 +1018,15 @@ const VideoAnalyzer = () => {
           }
 
           const projectEvaluation = data?.parsed ?? data;
+          if (isLanguageRejection(projectEvaluation)) {
+            // Not evaluated: nothing is stored and no second evaluation is requested.
+            setShowCelebration(false);
+            dismiss();
+            setErrorInfo(LANGUAGE_REJECTED_ERROR);
+            setError(`${LANGUAGE_REJECTED_ERROR.title} ${LANGUAGE_REJECTED_ERROR.message}`);
+            setIsAnalyzing(false);
+            return;
+          }
           evaluationPayload = {
             evaluation_result: projectEvaluation,
             api_calls: apiCalls,
