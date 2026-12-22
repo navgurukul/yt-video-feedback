@@ -213,7 +213,8 @@ export function registerFailedRequestRoutes(app, { port }) {
           try {
             const response = await fetch(`${self}/evaluate`, {
               method: 'POST', headers,
-              body: JSON.stringify({ ...requestPayload, apiKey, model, evaluationType }),
+              // geminiKeyFromBrowser: the visibility check may use only a key the browser sent.
+              body: JSON.stringify({ ...requestPayload, apiKey, model, evaluationType, geminiKeyFromBrowser: Boolean(req.body?.apiKey) }),
             });
             const rawText = await response.text();
             let data;

@@ -499,7 +499,7 @@ export function registerAdminRoutes(app) {
             attemptId: null, // a test is never remembered
             videoId,
             fetchStatus: () => {
-              const { apiKey: youtubeKey, source: keySource } = resolveYouTubeKey({ fallbackKey: key });
+              const { apiKey: youtubeKey, source: keySource } = resolveYouTubeKey({ browserKey: typeof b.apiKey === 'string' ? b.apiKey : null });
               return fetchPrivacyStatus({ videoId, apiKey: youtubeKey, keySource });
             },
             runLanguage: () => runLanguageCheck({ ai: new GoogleGenAI({ apiKey: key }), model, videoUrl: b.videoUrl }),

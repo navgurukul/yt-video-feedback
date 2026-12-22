@@ -41,11 +41,12 @@ test('YouTube call: videos.list, part=status, the video id and the key; nothing 
   assert.ok(seenInit.signal, 'the call has a timeout');
 });
 
-test('the key: YOUTUBE_API_KEY first, else the institution\'s Gemini key', () => {
-  assert.deepEqual(resolveYouTubeKey({ envKey: ' yt-key ', fallbackKey: 'gemini-key-x' }), { apiKey: 'yt-key', source: 'YOUTUBE_API_KEY' });
-  assert.deepEqual(resolveYouTubeKey({ envKey: '', fallbackKey: 'gemini-key-x' }), { apiKey: 'gemini-key-x', source: 'gemini-key' });
-  assert.deepEqual(resolveYouTubeKey({ envKey: undefined, fallbackKey: ' gemini-key-x ' }), { apiKey: 'gemini-key-x', source: 'gemini-key' });
-  assert.deepEqual(resolveYouTubeKey({ envKey: '  ', fallbackKey: null }), { apiKey: null, source: null });
+test('the key: YOUTUBE_API_KEY first, else the Gemini key the browser sent', () => {
+  assert.deepEqual(resolveYouTubeKey({ envKey: ' yt-key ', browserKey: 'gemini-key-x' }), { apiKey: 'yt-key', source: 'YOUTUBE_API_KEY' });
+  assert.deepEqual(resolveYouTubeKey({ envKey: '', browserKey: 'gemini-key-x' }), { apiKey: 'gemini-key-x', source: 'browser Gemini key' });
+  assert.deepEqual(resolveYouTubeKey({ envKey: undefined, browserKey: ' gemini-key-x ' }), { apiKey: 'gemini-key-x', source: 'browser Gemini key' });
+  assert.deepEqual(resolveYouTubeKey({ envKey: '  ', browserKey: null }), { apiKey: null, source: null });
+  assert.deepEqual(resolveYouTubeKey({ envKey: '', fallbackKey: 'institution-key' }), { apiKey: null, source: null }, 'no other key is accepted');
 });
 
 test('privacy status: public, unlisted, private, missing video', async () => {
@@ -65,8 +66,8 @@ test('YouTube cannot answer → VisibilityCheckUnavailable, and the key never ap
     { apiKey: undefined, fetchImpl: youtube('public'), match: /set YOUTUBE_API_KEY in server\/\.env/ },
     { apiKey: KEY, fetchImpl: answer(403, { error: { errors: [{ reason: 'quotaExceeded' }] } }), match: /YouTube answered 403 \(quotaExceeded\) using YOUTUBE_API_KEY - the YouTube Data API daily quota is used up/ },
     { apiKey: KEY, fetchImpl: answer(400, { error: { errors: [{ reason: 'keyInvalid' }] } }), match: /YouTube answered 400 \(keyInvalid\) using YOUTUBE_API_KEY - check that "YouTube Data API v3" is enabled/ },
-    { apiKey: KEY, keySource: 'gemini-key', fetchImpl: answer(403, { error: { status: 'PERMISSION_DENIED', errors: [{ reason: 'accessNotConfigured' }], details: [{ reason: 'SERVICE_DISABLED' }] } }),
-      match: /YouTube answered 403 \(accessNotConfigured, PERMISSION_DENIED, SERVICE_DISABLED\) using gemini-key - the Gemini key cannot use the YouTube Data API: enable "YouTube Data API v3"/ },
+    { apiKey: KEY, keySource: 'browser Gemini key', fetchImpl: answer(403, { error: { status: 'PERMISSION_DENIED', errors: [{ reason: 'accessNotConfigured' }], details: [{ reason: 'SERVICE_DISABLED' }] } }),
+      match: /YouTube answered 403 \(accessNotConfigured, PERMISSION_DENIED, SERVICE_DISABLED\) using browser Gemini key - the Gemini key saved in the app cannot use the YouTube Data API: enable "YouTube Data API v3"/ },
     { apiKey: KEY, fetchImpl: answer(503, null), match: /YouTube answered 503/ },
     { apiKey: KEY, fetchImpl: async () => { throw Object.assign(new Error(`getaddrinfo ENOTFOUND ?key=${KEY}`), { name: 'TypeError' }); }, match: /could not be reached \(TypeError\)/ },
     { apiKey: KEY, fetchImpl: async () => { throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); }, match: /timed out/ },

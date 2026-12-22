@@ -18,9 +18,11 @@
  *
  * Configuration (server env):
  *   YOUTUBE_API_KEY      an API key of a Google Cloud project with the YouTube Data API v3 on.
- *                        When it is not set, the institution's Gemini key is used instead: it is
- *                        also a Google Cloud API key, and works if the YouTube Data API v3 is
- *                        enabled in that key's project (and the key is not limited to Gemini).
+ *                        When it is not set, the Gemini API key saved in the learner's browser
+ *                        (sent with the evaluation request) is used instead: it is also a Google
+ *                        Cloud API key, and works if the YouTube Data API v3 is enabled in that
+ *                        key's project (and the key is not limited to Gemini). The institution's
+ *                        stored key and the server's own Gemini key are never used for this.
  *   VISIBILITY_CHECK=off turns the check off everywhere (default: on)
  *
  * The API key travels only in the request URL: never log the URL.
@@ -53,12 +55,12 @@ export class VisibilityCheckUnavailable extends Error {
 
 export const YOUTUBE_VIDEOS_ENDPOINT = 'https://www.googleapis.com/youtube/v3/videos';
 
-/** The key for the YouTube call: YOUTUBE_API_KEY, else the institution's Gemini key. */
-export function resolveYouTubeKey({ envKey = process.env.YOUTUBE_API_KEY, fallbackKey = null } = {}) {
+/** The key for the YouTube call: YOUTUBE_API_KEY, else the Gemini key from the browser. */
+export function resolveYouTubeKey({ envKey = process.env.YOUTUBE_API_KEY, browserKey = null } = {}) {
   const own = typeof envKey === 'string' ? envKey.trim() : '';
   if (own) return { apiKey: own, source: 'YOUTUBE_API_KEY' };
-  const fb = typeof fallbackKey === 'string' ? fallbackKey.trim() : '';
-  if (fb) return { apiKey: fb, source: 'gemini-key' };
+  const fb = typeof browserKey === 'string' ? browserKey.trim() : '';
+  if (fb) return { apiKey: fb, source: 'browser Gemini key' };
   return { apiKey: null, source: null };
 }
 
@@ -73,7 +75,7 @@ const KEY_PROBLEMS = /accessNotConfigured|SERVICE_DISABLED|API_KEY_SERVICE_BLOCK
 export async function fetchPrivacyStatus({ videoId, apiKey = process.env.YOUTUBE_API_KEY, keySource = 'YOUTUBE_API_KEY', fetchImpl = globalThis.fetch, timeoutMs = 8000 }) {
   if (!videoId) return 'not_found';
   if (!apiKey || !String(apiKey).trim()) {
-    throw new VisibilityCheckUnavailable('No key for the YouTube Data API: set YOUTUBE_API_KEY in server/.env (and restart the server)');
+    throw new VisibilityCheckUnavailable('No key for the YouTube Data API: set YOUTUBE_API_KEY in server/.env (and restart the server), or save a Gemini API key in the app');
   }
   const url = `${YOUTUBE_VIDEOS_ENDPOINT}?part=status&id=${encodeURIComponent(videoId)}&key=${encodeURIComponent(String(apiKey).trim())}`;
   let res;
@@ -91,8 +93,8 @@ export async function fetchPrivacyStatus({ videoId, apiKey = process.env.YOUTUBE
     } catch { /* no body */ }
     let hint = '';
     if (KEY_PROBLEMS.test(reason) || res.status === 403) {
-      hint = keySource === 'gemini-key'
-        ? ' - the Gemini key cannot use the YouTube Data API: enable "YouTube Data API v3" in its Google Cloud project, or set YOUTUBE_API_KEY in server/.env'
+      hint = keySource === 'browser Gemini key'
+        ? ' - the Gemini key saved in the app cannot use the YouTube Data API: enable "YouTube Data API v3" in its Google Cloud project, or set YOUTUBE_API_KEY in server/.env'
         : ' - check that "YouTube Data API v3" is enabled for this key\'s Google Cloud project and that the key allows it';
       if (/quotaExceeded|dailyLimitExceeded|rateLimitExceeded/.test(reason)) hint = ' - the YouTube Data API daily quota is used up';
     }

@@ -328,7 +328,10 @@ ${customPrompt}
             attemptId: evaluationAttemptId,
             videoId: submissionChecks.videoId,
             fetchStatus: () => {
-              const { apiKey: youtubeKey, source: keySource } = resolveYouTubeKey({ fallbackKey: effectiveApiKey });
+              // Only the Gemini key the browser sent (never the institution's or the server's).
+              // A failed-request retry says whether its key came from the browser.
+              const browserKey = typeof apiKey === 'string' && req.body.geminiKeyFromBrowser !== false ? apiKey : null;
+              const { apiKey: youtubeKey, source: keySource } = resolveYouTubeKey({ browserKey });
               return fetchPrivacyStatus({ videoId: submissionChecks.videoId, apiKey: youtubeKey, keySource });
             },
             runLanguage: () => runLanguageCheck({ ai, model, videoUrl }),
