@@ -28,8 +28,10 @@ import {
 } from './lib/evaluation-claims.js';
 import { extractYouTubeVideoId } from './lib/youtube-video-id.js';
 import {
-  languageCheckEnabled, resolveEvaluationProgram, inScope, languageGate, runLanguageCheck, rejectionResult, isRejection,
+  languageCheckEnabled, resolveEvaluationProgram, inScope, runLanguageCheck, isRejection, rejectionCodeOf,
 } from './lib/language-check.js';
+import { visibilityCheckEnabled, fetchPrivacyStatus } from './lib/video-visibility.js';
+import { runSubmissionChecks } from './lib/submission-checks.js';
 
 // Load environment variables from .env when running via node
 dotenv.config();
@@ -238,13 +240,22 @@ ${customPrompt}
       });
     }
 
-    // Mandatory language check (lib/language-check.js): only for the programs in scope, before
-    // any evaluation. The program is looked up here (database), the check runs with the
-    // Gemini call below so its errors are handled like any other Gemini error.
-    let languageCheckFor = null;
-    if (phaseLinkedEvaluation && languageCheckEnabled()) {
+    // Mandatory submission checks, only for the programs in scope, before any evaluation and in
+    // this order: 1. the YouTube video is confirmed Public (lib/video-visibility.js);
+    // 2. English is the main spoken language (lib/language-check.js); 3. normal evaluation.
+    // The program is looked up here (database); the checks run at the start of the Gemini
+    // block below.
+    let submissionChecks = null;
+    if (phaseLinkedEvaluation && (visibilityCheckEnabled() || languageCheckEnabled())) {
       const programInfo = await resolveEvaluationProgram({ body: req.body, institutionId: req.tenant.institutionId, evaluationConfig });
-      if (programInfo && inScope(programInfo)) languageCheckFor = { videoId: extractYouTubeVideoId(videoUrl), program: programInfo.programName };
+      if (programInfo && inScope(programInfo)) {
+        submissionChecks = {
+          videoId: extractYouTubeVideoId(videoUrl),
+          program: programInfo.programName,
+          visibility: visibilityCheckEnabled(),
+          language: languageCheckEnabled(),
+        };
+      }
     }
 
       contents = [
@@ -274,33 +285,27 @@ ${customPrompt}
 
     try {
 
-      if (languageCheckFor) {
-        const gate = await languageGate({
-          institutionId: req.tenant.institutionId,
-          attemptId: evaluationAttemptId,
-          videoId: languageCheckFor.videoId,
-          run: () => runLanguageCheck({ ai, model, videoUrl }),
-        });
-        if (!gate.accepted) {
-          // Not evaluated: the exact rejection, nothing stored, the video released for a new attempt.
-          console.log(`[language-check] rejected: institution=${req.tenant.institutionId} program="${languageCheckFor.program}" attempt=${evaluationAttemptId} language=${gate.answer?.main_spoken_language ?? 'unknown'} spoken=${gate.answer?.has_spoken_explanation}`);
-          await releaseEvaluationVideoClaim({ institutionId: req.tenant.institutionId, attemptId: evaluationAttemptId, userId: req.user.id })
-            .catch((e) => console.error('[language-check] could not release the video claim:', e.message));
-          const rejection = rejectionResult();
+      if (submissionChecks) {
+        const institutionId = req.tenant.institutionId;
+        // A rejected video is not evaluated: the exact rejection, nothing stored, the video
+        // released so the learner can submit again at once.
+        const sendRejection = async (rejection, check, usage = null) => {
+          await releaseEvaluationVideoClaim({ institutionId, attemptId: evaluationAttemptId, userId: req.user.id })
+            .catch((e) => console.error('[submission-check] could not release the video claim:', e.message));
           return res.json({
             raw: JSON.stringify(rejection),
             text: JSON.stringify(rejection),
             parsed: rejection,
-            language_check: { main_spoken_language: gate.answer?.main_spoken_language ?? null, has_spoken_explanation: gate.answer?.has_spoken_explanation ?? null },
+            ...check,
             metrics: {
               api_latency_ms: Date.now() - startTime,
-              prompt_tokens: gate.usage?.promptTokenCount || null,
-              completion_tokens: gate.usage?.candidatesTokenCount || null,
-              total_tokens: gate.usage?.totalTokenCount || null,
-              finish_reason: 'LANGUAGE_REJECTED',
+              prompt_tokens: usage?.promptTokenCount || null,
+              completion_tokens: usage?.candidatesTokenCount || null,
+              total_tokens: usage?.totalTokenCount || null,
+              finish_reason: rejection.rejection_type,
               model_version: model,
               timestamp: requestTimestamp.toISOString(),
-              raw_usage_metadata: gate.usage || null,
+              raw_usage_metadata: usage || null,
               http_status: 200,
             },
             gemini_key_source: geminiKeySource,
@@ -309,6 +314,41 @@ ${customPrompt}
             trusted_evaluation_receipt_id: null,
             error: null,
           });
+        };
+
+        // Visibility first, then English. When YouTube cannot answer, "Public" is not confirmed:
+        // no evaluation, a retryable error (424, so the browser does not cycle through Gemini
+        // models for it). Language-check errors are handled like any other Gemini error.
+        let outcome;
+        try {
+          outcome = await runSubmissionChecks({
+            visibility: submissionChecks.visibility,
+            language: submissionChecks.language,
+            institutionId,
+            attemptId: evaluationAttemptId,
+            videoId: submissionChecks.videoId,
+            fetchStatus: () => fetchPrivacyStatus({ videoId: submissionChecks.videoId }),
+            runLanguage: () => runLanguageCheck({ ai, model, videoUrl }),
+          });
+        } catch (e) {
+          if (e?.code !== 'VISIBILITY_CHECK_UNAVAILABLE') throw e;
+          console.error(`[visibility-check] not confirmed: institution=${institutionId} attempt=${evaluationAttemptId} ${e.message}`);
+          return res.status(424).json({
+            error: {
+              type: 'visibility_check_unavailable',
+              message: 'We could not confirm on YouTube that this video is Public, so it was not evaluated. Please try again in a few minutes.',
+              reason: e.message, // for staff; the browser shows `message`
+              status_code: 424,
+              error_code: 'VISIBILITY_CHECK_UNAVAILABLE',
+            },
+            evaluation_attempt_id: evaluationAttemptId,
+          });
+        }
+        if (!outcome.accepted) {
+          const c = outcome.check;
+          console.log(`[submission-check] rejected ${outcome.rejection.rejection_type}: institution=${institutionId} program="${submissionChecks.program}" attempt=${evaluationAttemptId}`
+            + (c.visibility_check ? ` privacy=${c.visibility_check.privacy_status}` : ` language=${c.language_check?.main_spoken_language ?? 'unknown'} spoken=${c.language_check?.has_spoken_explanation}`));
+          return sendRejection(outcome.rejection, c, outcome.usage);
         }
       }
 
@@ -558,11 +598,13 @@ app.post('/store-evaluation', async (req, res) => {
       return res.status(400).json({ error: 'Missing required fields: userId, userEmail, videoUrl' });
     }
 
-    // A language rejection is not an evaluation (lib/language-check.js): never store it.
+    // A rejected submission (not Public, not in English) is not an evaluation: never store it.
     const er = evaluationData?.evaluation_result;
-    if (isRejection(er) || isRejection(er?.accuracy) || isRejection(er?.abilityToExplain)) {
+    const rejected = [er, er?.accuracy, er?.abilityToExplain].find(isRejection);
+    if (rejected) {
+      const code = rejectionCodeOf(rejected);
       return res.status(422).json({
-        error: { type: 'video_not_in_english', message: 'A video that was not evaluated (not in English) cannot be stored.', status_code: 422, error_code: 'VIDEO_NOT_IN_ENGLISH' }
+        error: { type: code.toLowerCase(), message: 'A video that was rejected and not evaluated cannot be stored.', status_code: 422, error_code: code }
       });
     }
 

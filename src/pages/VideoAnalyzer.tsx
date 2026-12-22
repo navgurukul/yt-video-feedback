@@ -43,24 +43,49 @@ const DUPLICATE_VIDEO_ERROR: ErrorInfo = {
   nextSteps: 'Use another YouTube video or select a different phase.',
 };
 
-// Mandatory language check (server/lib/language-check.js): for programs in scope, a video whose
-// main spoken explanation is not in English is not evaluated; the server returns this result.
-const LANGUAGE_REJECTED_ERROR: ErrorInfo = {
-  code: 'VIDEO_NOT_IN_ENGLISH',
-  title: 'The video is not in English.',
-  message: 'Please re-submit the video in English. English is accepted at any level, from A1 to C2.',
-  severity: 'warning',
-  suggestions: [
-    'Record your explanation again, speaking in English. Simple English is fine.',
-    'Technical terms or names in another language are fine; the explanation itself should be in English.',
-  ],
-  retryable: false,
-  nextSteps: 'Upload the new video to YouTube and submit its link.',
+// Mandatory submission checks (server/lib/video-visibility.js, server/lib/language-check.js):
+// for programs in scope, a video that is not Public on YouTube, or whose main spoken
+// explanation is not in English, is not evaluated; the server returns a REJECTED result.
+type SubmissionRejection = {
+  submission_status: 'REJECTED';
+  evaluation_performed: false;
+  rejection_type?: string;
+  reason?: string;
+  validation_error?: string;
+  resubmission_message?: string;
 };
-const isLanguageRejection = (result: unknown): boolean => {
+const isSubmissionRejection = (result: unknown): result is SubmissionRejection => {
   if (!result || typeof result !== 'object') return false;
   const r = result as Record<string, unknown>;
   return r.submission_status === 'REJECTED' && r.evaluation_performed === false;
+};
+const REJECTION_HELP: Record<string, Pick<ErrorInfo, 'suggestions' | 'nextSteps'>> = {
+  VIDEO_NOT_PUBLIC: {
+    suggestions: [
+      'On YouTube, open the video, choose Edit, and set Visibility to Public (not Unlisted or Private).',
+      'Submit the same link again once the video is Public.',
+    ],
+    nextSteps: 'Set the video to Public on YouTube, then submit it again.',
+  },
+  NON_ENGLISH_VIDEO: {
+    suggestions: [
+      'Record your explanation again, speaking in English. Simple English is fine.',
+      'Technical terms or names in another language are fine; the explanation itself should be in English.',
+    ],
+    nextSteps: 'Upload the new video to YouTube as Public and submit its link.',
+  },
+};
+const rejectionErrorInfo = (r: SubmissionRejection): ErrorInfo => {
+  const code = r.rejection_type || 'VIDEO_REJECTED';
+  return {
+    code,
+    title: r.reason || 'The video was not evaluated.',
+    message: [r.validation_error, r.resubmission_message].filter(Boolean).join(' '),
+    severity: 'warning',
+    suggestions: REJECTION_HELP[code]?.suggestions ?? [],
+    retryable: false,
+    nextSteps: REJECTION_HELP[code]?.nextSteps ?? 'Fix the video and submit it again.',
+  };
 };
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -608,12 +633,13 @@ const VideoAnalyzer = () => {
           }
 
           const accuracyEvaluation = accuracyData?.parsed ?? accuracyData;
-          if (isLanguageRejection(accuracyEvaluation)) {
+          if (isSubmissionRejection(accuracyEvaluation)) {
             // Not evaluated: nothing is stored and no second evaluation is requested.
             setShowCelebration(false);
             dismiss();
-            setErrorInfo(LANGUAGE_REJECTED_ERROR);
-            setError(`${LANGUAGE_REJECTED_ERROR.title} ${LANGUAGE_REJECTED_ERROR.message}`);
+            const rejectionInfo = rejectionErrorInfo(accuracyEvaluation);
+            setErrorInfo(rejectionInfo);
+            setError(`${rejectionInfo.title} ${rejectionInfo.message}`);
             setIsAnalyzing(false);
             return;
           }
@@ -705,12 +731,13 @@ const VideoAnalyzer = () => {
           }
 
           const abilityEvaluation = abilityData?.parsed ?? abilityData;
-          if (isLanguageRejection(abilityEvaluation)) {
+          if (isSubmissionRejection(abilityEvaluation)) {
             // Not evaluated: nothing is stored and no second evaluation is requested.
             setShowCelebration(false);
             dismiss();
-            setErrorInfo(LANGUAGE_REJECTED_ERROR);
-            setError(`${LANGUAGE_REJECTED_ERROR.title} ${LANGUAGE_REJECTED_ERROR.message}`);
+            const rejectionInfo = rejectionErrorInfo(abilityEvaluation);
+            setErrorInfo(rejectionInfo);
+            setError(`${rejectionInfo.title} ${rejectionInfo.message}`);
             setIsAnalyzing(false);
             return;
           }
@@ -1018,12 +1045,13 @@ const VideoAnalyzer = () => {
           }
 
           const projectEvaluation = data?.parsed ?? data;
-          if (isLanguageRejection(projectEvaluation)) {
+          if (isSubmissionRejection(projectEvaluation)) {
             // Not evaluated: nothing is stored and no second evaluation is requested.
             setShowCelebration(false);
             dismiss();
-            setErrorInfo(LANGUAGE_REJECTED_ERROR);
-            setError(`${LANGUAGE_REJECTED_ERROR.title} ${LANGUAGE_REJECTED_ERROR.message}`);
+            const rejectionInfo = rejectionErrorInfo(projectEvaluation);
+            setErrorInfo(rejectionInfo);
+            setError(`${rejectionInfo.title} ${rejectionInfo.message}`);
             setIsAnalyzing(false);
             return;
           }

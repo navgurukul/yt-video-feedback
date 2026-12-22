@@ -228,9 +228,13 @@ const History = () => {
 
       const result = await response.json().catch(() => ({ success: false, error: { message: 'Unable to retry this request' } }));
       if (result?.status === 'rejected') {
-        // Not in English (server language check): not evaluated, and the failed request is gone.
+        // Rejected by a submission check (not Public, or not in English): not evaluated, and the
+        // failed request is gone.
         setFailedRequests(prev => prev.filter(record => record.id !== request.id));
-        toast({ title: 'The video is not in English.', description: 'Please re-submit the video in English. English is accepted at any level, from A1 to C2.' });
+        toast({
+          title: result.result?.reason || 'The video was not evaluated.',
+          description: [result.result?.validation_error, result.result?.resubmission_message].filter(Boolean).join(' ') || result.error?.message,
+        });
         return;
       }
       if (!response.ok || !result.success) {

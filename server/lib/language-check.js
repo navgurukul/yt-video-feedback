@@ -3,7 +3,8 @@
  * language of the explanation).
  *
  * Applies only to the programs in scope (default: NavGurukul's School of Programming and
- * School of Business). Before the first evaluation call of a submission, one small Gemini call
+ * School of Business), and only after the video is confirmed Public (lib/video-visibility.js,
+ * which shares the scope). Before the first evaluation call of a submission, one small Gemini call
  * listens to the video with a fixed prompt and a tiny response schema. When English is not the
  * main spoken language (or there is no spoken explanation), the video is not evaluated: the
  * server returns exactly REJECTION below. The result is kept per evaluation attempt for 30
@@ -11,7 +12,8 @@
  *
  * Configuration (server env):
  *   LANGUAGE_CHECK=off                      turns the check off everywhere (default: on)
- *   LANGUAGE_CHECK_PROGRAMS="slug:Program;slug:Program"   programs in scope (names, any case)
+ *   SUBMISSION_CHECK_PROGRAMS="slug:Program;slug:Program"   programs in scope for both checks
+ *                                           (visibility and language; names, any case)
  */
 import { Type, MediaResolution } from '@google/genai';
 
@@ -19,11 +21,16 @@ import { Type, MediaResolution } from '@google/genai';
 export const REJECTION = Object.freeze({
   submission_status: 'REJECTED',
   evaluation_performed: false,
+  rejection_type: 'NON_ENGLISH_VIDEO',
   reason: 'The video is not in English.',
+  validation_error: 'The submitted video must use English as its main spoken language.',
   resubmission_message: 'Please re-submit the video in English. English is accepted at any level, from A1 to C2.',
 });
 export const rejectionResult = () => ({ ...REJECTION });
+/** Any submission rejection (not public, not in English): never scored, never stored. */
 export const isRejection = (parsed) => !!parsed && parsed.submission_status === 'REJECTED' && parsed.evaluation_performed === false;
+/** The rejection's type as an error code: VIDEO_NOT_PUBLIC or NON_ENGLISH_VIDEO. */
+export const rejectionCodeOf = (parsed) => (typeof parsed?.rejection_type === 'string' && /^[A-Z_]{3,40}$/.test(parsed.rejection_type) ? parsed.rejection_type : 'VIDEO_REJECTED');
 
 export const DEFAULT_SCOPE = 'navgurukul:School of Programming;navgurukul:School of Business';
 
@@ -31,12 +38,12 @@ export function languageCheckEnabled(env = process.env) {
   return String(env.LANGUAGE_CHECK ?? 'on').trim().toLowerCase() !== 'off';
 }
 
-/** [{ institutionSlug, program }] from LANGUAGE_CHECK_PROGRAMS (or the default), lower-cased. */
-export function parseScope(value = process.env.LANGUAGE_CHECK_PROGRAMS) {
+/** [{ institutionSlug, program }] from SUBMISSION_CHECK_PROGRAMS (or the default), lower-cased. */
+export function parseScope(value = process.env.SUBMISSION_CHECK_PROGRAMS) {
   const text = value === undefined || value === null || String(value).trim() === '' ? DEFAULT_SCOPE : String(value);
   return text.split(';').map((s) => s.trim()).filter(Boolean).map((entry) => {
     const i = entry.indexOf(':');
-    if (i <= 0) throw new Error(`LANGUAGE_CHECK_PROGRAMS: "${entry}" must be "institution-slug:Program name"`);
+    if (i <= 0) throw new Error(`SUBMISSION_CHECK_PROGRAMS: "${entry}" must be "institution-slug:Program name"`);
     return { institutionSlug: entry.slice(0, i).trim().toLowerCase(), program: entry.slice(i + 1).trim().toLowerCase() };
   });
 }

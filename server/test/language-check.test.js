@@ -4,17 +4,24 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   REJECTION, rejectionResult, isRejection, decide, parseScope, inScope, languageCheckEnabled, DEFAULT_SCOPE,
-  languageGate, clearLanguageCheckMemory, runLanguageCheck, resolveEvaluationProgram, CHECK_PROMPT,
+  languageGate, clearLanguageCheckMemory, rejectionCodeOf, runLanguageCheck, resolveEvaluationProgram, CHECK_PROMPT,
 } from '../lib/language-check.js';
 
 test('the rejection is exactly the agreed result', () => {
   assert.deepEqual(rejectionResult(), {
     submission_status: 'REJECTED',
     evaluation_performed: false,
+    rejection_type: 'NON_ENGLISH_VIDEO',
     reason: 'The video is not in English.',
+    validation_error: 'The submitted video must use English as its main spoken language.',
     resubmission_message: 'Please re-submit the video in English. English is accepted at any level, from A1 to C2.',
   });
+  // the exact text, key order included
+  assert.equal(JSON.stringify(rejectionResult()), '{"submission_status":"REJECTED","evaluation_performed":false,"rejection_type":"NON_ENGLISH_VIDEO","reason":"The video is not in English.","validation_error":"The submitted video must use English as its main spoken language.","resubmission_message":"Please re-submit the video in English. English is accepted at any level, from A1 to C2."}');
   assert.equal(JSON.stringify(rejectionResult()), JSON.stringify(REJECTION));
+  assert.equal(rejectionCodeOf(rejectionResult()), 'NON_ENGLISH_VIDEO');
+  assert.equal(rejectionCodeOf({ submission_status: 'REJECTED', evaluation_performed: false }), 'VIDEO_REJECTED');
+  assert.equal(rejectionCodeOf({ rejection_type: 'drop table; --' }), 'VIDEO_REJECTED');
   assert.ok(Object.isFrozen(REJECTION));
   assert.equal(isRejection(rejectionResult()), true);
   assert.equal(isRejection({ submission_status: 'REJECTED', evaluation_performed: true }), false);
