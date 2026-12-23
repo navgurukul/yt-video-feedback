@@ -10,6 +10,7 @@
 import { pgPool } from '../db.js';
 import { GEMINI_MODELS, resolveGeminiKey } from '../lib/gemini.js';
 import { releaseEvaluationVideoClaim } from '../lib/evaluation-claims.js';
+import { isRejection, rejectionCodeOf } from '../lib/language-check.js';
 
 export async function ensureFailedRequestsTable() {
   try {
@@ -212,7 +213,8 @@ export function registerFailedRequestRoutes(app, { port }) {
           try {
             const response = await fetch(`${self}/evaluate`, {
               method: 'POST', headers,
-              body: JSON.stringify({ ...requestPayload, apiKey, model, evaluationType }),
+              // geminiKeyFromBrowser: the visibility check may use only a key the browser sent.
+              body: JSON.stringify({ ...requestPayload, apiKey, model, evaluationType, geminiKeyFromBrowser: Boolean(req.body?.apiKey) }),
             });
             const rawText = await response.text();
             let data;
@@ -221,6 +223,15 @@ export function registerFailedRequestRoutes(app, { port }) {
             if (response.ok && !data.error) {
               if (!data.parsed) {
                 return res.status(502).json({ success: false, status: 'failed', error: { type: 'EMPTY_RESULT', message: 'Gemini returned empty result' } });
+              }
+              if (isRejection(data.parsed)) {
+                // The video was rejected (not Public, or not in English): not evaluated, nothing
+                // stored, and nothing left to retry. The learner fixes the video and submits again.
+                await pgPool.query(`DELETE FROM public.tbl_failed_requests WHERE id = $1`, [id]);
+                return res.status(422).json({
+                  success: false, status: 'rejected', result: data.parsed,
+                  error: { type: rejectionCodeOf(data.parsed), message: [data.parsed.reason, data.parsed.validation_error, data.parsed.resubmission_message].filter(Boolean).join(' ') },
+                });
               }
               const storeBody = {
                 userId: failedRequest.user_id || req.user.id,

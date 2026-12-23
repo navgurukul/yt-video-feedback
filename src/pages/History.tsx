@@ -227,6 +227,16 @@ const History = () => {
       });
 
       const result = await response.json().catch(() => ({ success: false, error: { message: 'Unable to retry this request' } }));
+      if (result?.status === 'rejected') {
+        // Rejected by a submission check (not Public, or not in English): not evaluated, and the
+        // failed request is gone.
+        setFailedRequests(prev => prev.filter(record => record.id !== request.id));
+        toast({
+          title: result.result?.reason || 'The video was not evaluated.',
+          description: [result.result?.validation_error, result.result?.resubmission_message].filter(Boolean).join(' ') || result.error?.message,
+        });
+        return;
+      }
       if (!response.ok || !result.success) {
         const message = (result?.error?.message || '').toLowerCase();
         const friendlyMessage = message.includes('429') || message.includes('busy') || message.includes('unavailable') || message.includes('model_unavailable')

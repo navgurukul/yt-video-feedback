@@ -43,6 +43,12 @@ export const TenantProvider = ({ children }: { children: ReactNode }) => {
   const [status, setStatus] = useState<TenantStatus>("loading");
   const [error, setError] = useState("");
   const requestVersion = useRef(0);
+  // The user whose access is loaded (or loading). Supabase reports an auth event whenever the
+  // tab becomes visible again or the token is refreshed; for the same user those must not
+  // reload access, because status "loading" unmounts the page (AuthGate) and its form.
+  const loadedUserId = useRef<string | null>(null);
+  const statusRef = useRef<TenantStatus>("loading");
+  useEffect(() => { statusRef.current = status; }, [status]);
 
   const loadTenant = useCallback(async (authenticated: boolean) => {
     const version = ++requestVersion.current;
@@ -85,7 +91,11 @@ export const TenantProvider = ({ children }: { children: ReactNode }) => {
 
   useEffect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      void Promise.resolve().then(() => loadTenant(!!session?.user));
+      const userId = session?.user?.id ?? null;
+      // Same user, access loaded or loading: keep the page as it is. After an error, try again.
+      if (userId && userId === loadedUserId.current && statusRef.current !== "error") return;
+      loadedUserId.current = userId;
+      void Promise.resolve().then(() => loadTenant(!!userId));
     });
     return () => {
       requestVersion.current += 1;

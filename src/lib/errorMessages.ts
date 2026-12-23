@@ -35,6 +35,22 @@ const ERROR_DEFINITIONS: Record<string | number, Omit<ErrorInfo, 'code'>> = {
     icon: "⏰"
   },
 
+  // Submission check (server/lib/video-visibility.js): YouTube could not confirm that the
+  // video is Public, so it was not evaluated. Not a rejection: trying again usually works.
+  424: {
+    title: "Could not confirm the video is Public",
+    message: "We could not confirm on YouTube that this video is Public, so it was not evaluated. Please try again in a few minutes.",
+    severity: "warning",
+    suggestions: [
+      "Check that the video is set to Public on YouTube (not Unlisted or Private).",
+      "Try again in a few minutes.",
+      "If this keeps happening, tell your institution admin."
+    ],
+    retryable: true,
+    nextSteps: "Try the evaluation again in a few minutes.",
+    icon: "⚠️"
+  },
+
   401: {
     title: "Invalid or Missing API Key",
     message: "The Gemini API key is invalid, expired, or missing. The system cannot authenticate with the API.",

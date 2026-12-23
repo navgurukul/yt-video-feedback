@@ -9,6 +9,11 @@ import { loadConfig, invalidateConfig, validateRubric, validatePrompt } from '..
 import { encryptSecret, decryptSecret, maskSecret } from '../lib/crypto.js';
 import { audit } from '../lib/audit.js';
 import { resolveGeminiKey, loadAssignment, videoDetailsFor, runPrompt, composePrompt, GEMINI_MODELS } from '../lib/gemini.js';
+import { GoogleGenAI } from '@google/genai';
+import { languageCheckEnabled, resolveEvaluationProgram, inScope, runLanguageCheck } from '../lib/language-check.js';
+import { visibilityCheckEnabled, fetchPrivacyStatus, resolveYouTubeKey } from '../lib/video-visibility.js';
+import { runSubmissionChecks } from '../lib/submission-checks.js';
+import { extractYouTubeVideoId } from '../lib/youtube-video-id.js';
 
 // ---- helpers ------------------------------------------------------------------
 export class HttpError extends Error {
@@ -478,6 +483,38 @@ export function registerAdminRoutes(app) {
     const { key, source } = await resolveGeminiKey(inst(req), b.apiKey);
     if (!key) throw new HttpError(400, 'No Gemini API key: set one in institution settings or send apiKey.');
     const started = Date.now();
+    // The same mandatory submission checks as a learner's evaluation, for the programs in scope:
+    // the video is Public, then English is its main spoken language.
+    if (p.kind !== 'custom' && (visibilityCheckEnabled() || languageCheckEnabled())) {
+      const programInfo = await resolveEvaluationProgram({ body: { videoAssignmentId: b.videoAssignmentId }, institutionId: inst(req) });
+      if (programInfo && inScope(programInfo)) {
+        const model = b.model || GEMINI_MODELS[0];
+        const videoId = extractYouTubeVideoId(b.videoUrl);
+        let outcome;
+        try {
+          outcome = await runSubmissionChecks({
+            visibility: visibilityCheckEnabled(),
+            language: languageCheckEnabled(),
+            institutionId: inst(req),
+            attemptId: null, // a test is never remembered
+            videoId,
+            fetchStatus: () => {
+              const { apiKey: youtubeKey, source: keySource } = resolveYouTubeKey({ browserKey: typeof b.apiKey === 'string' ? b.apiKey : null });
+              return fetchPrivacyStatus({ videoId, apiKey: youtubeKey, keySource });
+            },
+            runLanguage: () => runLanguageCheck({ ai: new GoogleGenAI({ apiKey: key }), model, videoUrl: b.videoUrl }),
+          });
+        } catch (e) {
+          if (e?.code !== 'VISIBILITY_CHECK_UNAVAILABLE') throw e;
+          throw new HttpError(424, `Could not confirm on YouTube that the video is Public: ${e.message}`);
+        }
+        if (!outcome.accepted) {
+          const parsed = outcome.rejection;
+          await audit(req, 'test', 'prompt', id, { videoUrl: b.videoUrl, videoAssignmentId: b.videoAssignmentId, keySource: source, rejectionType: parsed.rejection_type });
+          return res.json({ promptText, keySource: source, latencyMs: Date.now() - started, model, text: JSON.stringify(parsed), parsed, ...outcome.check });
+        }
+      }
+    }
     const out = await runPrompt({ apiKey: key, model: b.model, videoUrl: b.videoUrl, promptText, generationConfig: p.generation_config });
     await audit(req, 'test', 'prompt', id, { videoUrl: b.videoUrl, videoAssignmentId: b.videoAssignmentId, keySource: source });
     res.json({ promptText, keySource: source, latencyMs: Date.now() - started, ...out });
